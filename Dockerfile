@@ -3,6 +3,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+COPY internal ./internal
 RUN CGO_ENABLED=0 go build -ldflags='-s -w' -o /out/cache-nx .
 
 FROM registry.suse.com/bci/bci-micro:15.6
