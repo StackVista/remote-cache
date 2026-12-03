@@ -1,0 +1,21 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>StackVista/renovate-config#v1.3.0",
+    "github>StackVista/renovate-config:docker#v1.3.0",
+    "github>StackVista/renovate-config:go#v1.3.0",
+    "github>StackVista/renovate-config:automerge#v1.3.0"
+  ],
+  "packageRules": [
+    {
+      "description": "Keep the BCI runtime image on the approved operating-system release",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "registry.suse.com/bci/bci-micro"
+      ],
+      "allowedVersions": "/^15\\.7([.-]|$)/"
+    }
+  ]
+}
