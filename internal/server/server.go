@@ -1,9 +1,8 @@
 // Package server wires the cache router, authenticator, and metrics into
-// the Nx remote-cache HTTP contract.
+// the Nx and Bazel remote-cache HTTP contracts.
 package server
 
 import (
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,24 +10,37 @@ import (
 	"strconv"
 	"time"
 
-	"cache-nx/internal/auth"
-	"cache-nx/internal/cache"
-	"cache-nx/internal/metrics"
-	"cache-nx/internal/store"
+	"remote-cache/internal/auth"
+	"remote-cache/internal/cache"
+	"remote-cache/internal/metrics"
+	"remote-cache/internal/upload"
 )
 
 var hashPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 type Server struct {
-	cache   *cache.Cache
 	auth    *auth.Authenticator
 	metrics *metrics.Metrics
 	log     *slog.Logger
+	limits  Limits
+	stager  *upload.Stager
+	nx      *cache.Access
+	ac, cas *cache.Access
 }
 
-// New builds the HTTP handler for the cache server.
-func New(c *cache.Cache, a *auth.Authenticator, m *metrics.Metrics, log *slog.Logger) http.Handler {
-	s := &Server{cache: c, auth: a, metrics: m, log: log}
+// New builds the HTTP handler for the cache server. Uploads are staged in
+// spoolDir (empty means os.TempDir). It panics on limits that fail Validate.
+func New(c *cache.Cache, a *auth.Authenticator, m *metrics.Metrics, log *slog.Logger, l Limits, spoolDir string) http.Handler {
+	if err := l.Validate(); err != nil {
+		panic("server: " + err.Error())
+	}
+	s := &Server{
+		auth: a, metrics: m, log: log, limits: l,
+		stager: upload.NewStager(spoolDir, l.Upload),
+		nx:     c.For(m.Nx()),
+		ac:     c.For(m.Bazel(kindAC.route)),
+		cas:    c.For(m.Bazel(kindCAS.route)),
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
@@ -37,6 +49,8 @@ func New(c *cache.Cache, a *auth.Authenticator, m *metrics.Metrics, log *slog.Lo
 	mux.Handle("HEAD /v1/cache/{hash}", a.RequireAuth(http.HandlerFunc(s.handleHead)))
 	mux.Handle("PUT /v1/cache/{hash}", a.RequireAuth(http.HandlerFunc(s.handlePut)))
 
+	s.registerBazel(mux)
+
 	return s.observe(mux)
 }
 
@@ -44,6 +58,8 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status int
 }
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
@@ -72,6 +88,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			"status", rec.status,
 			"user", user,
 			"role", role,
+			"content_length", r.ContentLength,
 			"duration", dur,
 		)
 	})
@@ -82,62 +99,98 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "OK")
 }
 
-func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
-	hash := r.PathValue("hash")
-	if !hashPattern.MatchString(hash) {
-		http.Error(w, "invalid hash", http.StatusBadRequest)
-		return
-	}
+// serveGet answers a GET from acc; key is only used for logging.
+func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, acc *cache.Access, key string) {
 	user, _ := auth.UserFromContext(r.Context())
-	res, err := s.cache.Get(user.Role, hash)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.metrics.Misses.WithLabelValues(string(user.Role)).Inc()
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		s.log.Error("cache get failed", "hash", hash, "user", user.Username, "err", err)
+	res, o, err := acc.Get(user.Role, key)
+	switch o {
+	case cache.Miss:
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	case cache.Failed:
+		s.log.Error("cache get failed", "key", key, "user", user.Username, "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	defer res.Body.Close()
-	s.metrics.Hits.WithLabelValues(string(res.Level), string(user.Role)).Inc()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if res.Size >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
 	}
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, res.Body); err != nil {
-		s.log.Warn("write response failed", "hash", hash, "err", err)
+		s.log.Warn("write response failed", "key", key, "err", err)
+	}
+}
+
+func (s *Server) serveHead(w http.ResponseWriter, r *http.Request, acc *cache.Access, key string) {
+	user, _ := auth.UserFromContext(r.Context())
+	switch o, err := acc.Has(user.Role, key); o {
+	case cache.Hit:
+		w.WriteHeader(http.StatusOK)
+	case cache.Miss:
+		http.Error(w, "not found", http.StatusNotFound)
+	default:
+		s.log.Error("cache has failed", "key", key, "user", user.Username, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
+}
+
+// fullStatus answers a write that does not fit under the size cap. sbt treats
+// 403 as a refused write and stops writing, but keeps reading; any 5xx makes it
+// stop reading too for a minute.
+const fullStatus = http.StatusForbidden
+
+// respondWrite answers a write outcome; existsStatus is the protocol's answer
+// to an entry that is already there.
+func (s *Server) respondWrite(w http.ResponseWriter, user *auth.User, key string, o cache.Outcome, err error, existsStatus int) {
+	if err != nil {
+		s.log.Error("cache write failed", "key", key, "user", user.Username, "err", err)
+	}
+	switch o {
+	case cache.Stored:
+		w.WriteHeader(http.StatusOK)
+	case cache.Exists:
+		if existsStatus == http.StatusOK {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Error(w, "already exists", existsStatus)
+	case cache.Forbidden:
+		http.Error(w, "role is read-only", http.StatusForbidden)
+	case cache.Full:
+		http.Error(w, "cache is full", fullStatus)
+	case cache.Busy:
+		http.Error(w, "backend busy, retry later", http.StatusServiceUnavailable)
+	default:
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
+}
+
+func nxKey(w http.ResponseWriter, r *http.Request) (string, bool) {
+	hash := r.PathValue("hash")
+	if !hashPattern.MatchString(hash) {
+		http.Error(w, "invalid hash", http.StatusBadRequest)
+		return "", false
+	}
+	return cache.NxKey(hash), true
+}
+
+func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
+	if key, ok := nxKey(w, r); ok {
+		s.serveGet(w, r, s.nx, key)
 	}
 }
 
 func (s *Server) handleHead(w http.ResponseWriter, r *http.Request) {
-	hash := r.PathValue("hash")
-	if !hashPattern.MatchString(hash) {
-		http.Error(w, "invalid hash", http.StatusBadRequest)
-		return
+	if key, ok := nxKey(w, r); ok {
+		s.serveHead(w, r, s.nx, key)
 	}
-	user, _ := auth.UserFromContext(r.Context())
-	res, err := s.cache.Has(user.Role, hash)
-	if err != nil {
-		s.log.Error("cache has failed", "hash", hash, "user", user.Username, "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if !res.Found {
-		s.metrics.Misses.WithLabelValues(string(user.Role)).Inc()
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	s.metrics.Hits.WithLabelValues(string(res.Level), string(user.Role)).Inc()
-	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) handlePut(w http.ResponseWriter, r *http.Request) {
-	hash := r.PathValue("hash")
-	if !hashPattern.MatchString(hash) {
-		http.Error(w, "invalid hash", http.StatusBadRequest)
+	key, ok := nxKey(w, r)
+	if !ok {
 		return
 	}
 	if r.ContentLength <= 0 {
@@ -145,23 +198,6 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := auth.UserFromContext(r.Context())
-	lvl, err := s.cache.Put(user.Role, hash, r.Body, r.ContentLength)
-	if err != nil {
-		if errors.Is(err, cache.ErrForbidden) {
-			s.metrics.Writes.WithLabelValues("", string(user.Role), "forbidden").Inc()
-			http.Error(w, "role is read-only", http.StatusForbidden)
-			return
-		}
-		if errors.Is(err, store.ErrAlreadyExists) {
-			s.metrics.Writes.WithLabelValues(string(lvl), string(user.Role), "conflict").Inc()
-			http.Error(w, "already exists", http.StatusConflict)
-			return
-		}
-		s.metrics.Writes.WithLabelValues(string(lvl), string(user.Role), "error").Inc()
-		s.log.Error("cache put failed", "hash", hash, "user", user.Username, "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	s.metrics.Writes.WithLabelValues(string(lvl), string(user.Role), "ok").Inc()
-	w.WriteHeader(http.StatusOK)
+	o, err := s.nx.Put(user.Role, key, r.Body, r.ContentLength)
+	s.respondWrite(w, user, key, o, err, http.StatusConflict)
 }

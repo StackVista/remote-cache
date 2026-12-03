@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
-	"cache-nx/internal/store"
+	"remote-cache/internal/store"
 )
 
 func newTestStore(t *testing.T) *store.DiskStore {
@@ -88,5 +90,53 @@ func TestDiskStoreShortWrite(t *testing.T) {
 	err := s.Put("abcdef", strings.NewReader("ab"), 5)
 	if err == nil {
 		t.Fatal("expected short-write error, got nil")
+	}
+}
+
+func TestDiskStoreNamespacedKeys(t *testing.T) {
+	root := t.TempDir()
+	s, err := store.NewDiskStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]string{"bazel/blob/abcdef": "blob", "bazel/action/abcdef": "ar", "nx/abcdef": "nx", "abcdef": "bare"}
+	for key, body := range keys {
+		if err := s.Put(key, strings.NewReader(body), int64(len(body))); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	for key, want := range keys {
+		rc, _, err := s.Get(key)
+		if err != nil {
+			t.Fatalf("get %s: %v", key, err)
+		}
+		got, _ := io.ReadAll(rc)
+		rc.Close()
+		if string(got) != want {
+			t.Errorf("%s: got %q, want %q", key, got, want)
+		}
+	}
+	for _, p := range []string{"bazel/blob/ab/abcdef", "bazel/action/ab/abcdef", "nx/ab/abcdef", "ab/abcdef"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+			t.Errorf("expected layout %s: %v", p, err)
+		}
+	}
+	if err := s.Put("bazel/blob/abcdef", strings.NewReader("blob"), 4); !errors.Is(err, store.ErrAlreadyExists) {
+		t.Errorf("re-put namespaced: got %v, want ErrAlreadyExists", err)
+	}
+}
+
+func TestDiskStoreRejectsTraversal(t *testing.T) {
+	s := newTestStore(t)
+	for _, key := range []string{"../x", "nx/../../x", "nx/./x", "nx//x", "nx/", "/abc", "..", "", "a\\b", "nx/a\x00b"} {
+		if err := s.Put(key, strings.NewReader("x"), 1); err == nil {
+			t.Errorf("put %q: expected error", key)
+		}
+		if _, _, err := s.Get(key); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("get %q: got %v, want ErrNotFound", key, err)
+		}
+		if ok, err := s.Has(key); ok || err != nil {
+			t.Errorf("has %q: got %v, %v", key, ok, err)
+		}
 	}
 }

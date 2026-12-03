@@ -12,53 +12,58 @@ import (
 	"syscall"
 	"time"
 
-	"cache-nx/internal/auth"
-	"cache-nx/internal/cache"
-	"cache-nx/internal/config"
-	"cache-nx/internal/metrics"
-	"cache-nx/internal/server"
-	"cache-nx/internal/store"
+	"remote-cache/internal/auth"
+	"remote-cache/internal/cache"
+	"remote-cache/internal/config"
+	"remote-cache/internal/metrics"
+	"remote-cache/internal/server"
+	"remote-cache/internal/settings"
+	"remote-cache/internal/store"
+	"remote-cache/internal/upload"
 )
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-
-	addr := envOr("LISTEN_ADDR", ":3000")
-	backend := envOr("STORAGE_BACKEND", "disk")
-	usersPath := os.Getenv("USERS_CONFIG_FILE")
-	if usersPath == "" {
-		log.Error("USERS_CONFIG_FILE is required")
+	fail := func(msg string, args ...any) {
+		log.Error(msg, args...)
 		os.Exit(1)
 	}
 
-	users, err := config.NewWatcher(usersPath)
+	cfg, err := settings.FromEnv(os.Getenv)
 	if err != nil {
-		log.Error("load users config", "path", usersPath, "err", err)
-		os.Exit(1)
+		fail("invalid config", "err", err)
 	}
-	log.Info("loaded users", "count", users.Snapshot().Len(), "path", usersPath)
 
-	c, err := buildCache(backend, log)
+	users, err := config.NewWatcher(cfg.UsersFile)
 	if err != nil {
-		log.Error("init cache", "backend", backend, "err", err)
-		os.Exit(1)
+		fail("load users config", "path", cfg.UsersFile, "err", err)
 	}
+	log.Info("loaded users", "count", users.Snapshot().Len(), "path", cfg.UsersFile)
 
-	a := auth.New(users)
-	m := metrics.New()
+	c, janitor, err := buildCache(cfg.Storage, log)
+	if err != nil {
+		fail("init cache", "backend", cfg.Storage.Backend, "err", err)
+	}
+	spoolDir, err := upload.PrepareDir(cfg.SpoolBase)
+	if err != nil {
+		fail("prepare spool dir", "err", err)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	go users.Run(ctx, time.Minute, log)
+	if janitor != nil {
+		go janitor.Run(ctx, 30*time.Second)
+	}
 
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           server.New(c, a, m, log),
+		Addr:              cfg.ListenAddr,
+		Handler:           server.New(c, auth.New(users), metrics.New(), log, cfg.Limits, spoolDir),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	log.Info("starting cache-nx", "addr", addr, "backend", backend)
+	log.Info("starting remote-cache", "addr", cfg.ListenAddr, "backend", cfg.Storage.Backend)
 
 	go func() {
 		<-ctx.Done()
@@ -71,47 +76,72 @@ func main() {
 	}()
 
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Error("listen", "err", err)
-		os.Exit(1)
+		fail("listen", "err", err)
 	}
 }
 
-func buildCache(backend string, log *slog.Logger) (*cache.Cache, error) {
-	switch backend {
-	case "disk":
-		root := envOr("CACHE_DIR", "./data")
-		main, err := store.NewDiskStore(filepath.Join(root, "main"))
+func buildCache(st settings.Storage, log *slog.Logger) (*cache.Cache, *store.Janitor, error) {
+	// settings allows only disk and s3.
+	if st.Backend == "s3" {
+		client, err := store.NewS3Client(context.Background(), st.S3PathStyle)
 		if err != nil {
-			return nil, fmt.Errorf("disk main: %w", err)
+			return nil, nil, err
 		}
-		pr, err := store.NewDiskStore(filepath.Join(root, "pr"))
-		if err != nil {
-			return nil, fmt.Errorf("disk pr: %w", err)
-		}
-		log.Info("disk backend", "root", root)
-		return cache.New(main, pr), nil
-	case "s3":
-		bucket := os.Getenv("S3_BUCKET")
-		if bucket == "" {
-			return nil, fmt.Errorf("S3_BUCKET is required when STORAGE_BACKEND=s3")
-		}
-		prefix := os.Getenv("S3_PREFIX")
-		client, err := store.NewS3Client(context.Background())
-		if err != nil {
-			return nil, err
-		}
-		main := store.NewS3Store(client, bucket, prefix+"main/")
-		pr := store.NewS3Store(client, bucket, prefix+"pr/")
-		log.Info("s3 backend", "bucket", bucket, "prefix", prefix)
-		return cache.New(main, pr), nil
-	default:
-		return nil, fmt.Errorf("unknown STORAGE_BACKEND %q (want disk|s3)", backend)
+		main := store.NewS3Store(client, st.S3Bucket, st.S3Prefix+"main/")
+		pr := store.NewS3Store(client, st.S3Bucket, st.S3Prefix+"pr/")
+		log.Info("s3 backend", "bucket", st.S3Bucket, "prefix", st.S3Prefix)
+		return withDiskTier(st, main, pr, log)
 	}
+	var opts []store.DiskOption
+	if st.DiskMaxBytes > 0 {
+		opts = append(opts, store.WithAccessTracking())
+	}
+	main, err := store.NewDiskStore(filepath.Join(st.DiskDir, "main"), opts...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("disk main: %w", err)
+	}
+	pr, err := store.NewDiskStore(filepath.Join(st.DiskDir, "pr"), append(opts, store.WithEvictFirst())...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("disk pr: %w", err)
+	}
+	log.Info("disk backend", "root", st.DiskDir, "max_bytes", st.DiskMaxBytes)
+	if st.DiskMaxBytes > 0 {
+		if n := main.CleanTemp() + pr.CleanTemp(); n > 0 {
+			log.Info("removed staging files left by a previous run", "count", n)
+		}
+		janitor := store.NewJanitor(st.DiskMaxBytes, log, main, pr)
+		janitor.GuardWrites()
+		return cache.New(main, pr), janitor, nil
+	}
+	return withDiskTier(st, main, pr, log)
 }
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+// withDiskTier puts a size-capped local disk cache in front of each level's
+// backing store. Levels get separate tiers so the role routing is unchanged.
+func withDiskTier(st settings.Storage, main, pr store.Store, log *slog.Logger) (*cache.Cache, *store.Janitor, error) {
+	if st.TierDir == "" {
+		return cache.New(main, pr), nil, nil
 	}
-	return fallback
+	fastMain, err := store.NewDiskStore(filepath.Join(st.TierDir, "main"), store.WithAccessTracking())
+	if err != nil {
+		return nil, nil, fmt.Errorf("disk tier main: %w", err)
+	}
+	fastPR, err := store.NewDiskStore(filepath.Join(st.TierDir, "pr"), store.WithAccessTracking(), store.WithEvictFirst())
+	if err != nil {
+		return nil, nil, fmt.Errorf("disk tier pr: %w", err)
+	}
+	if n := fastMain.CleanTemp() + fastPR.CleanTemp(); n > 0 {
+		log.Info("removed staging files left by a previous run", "count", n)
+	}
+	janitor := store.NewJanitor(st.TierMaxBytes, log, fastMain, fastPR)
+	opts := func(low bool) []store.TieredOption {
+		return []store.TieredOption{
+			store.WithLogger(log),
+			store.WithReserver(janitor.ReserverFor(low)),
+			store.WithCacheable(cache.Immutable),
+			store.WithMaxObjectBytes(st.TierMaxBytes / 10),
+		}
+	}
+	log.Info("disk tier", "dir", st.TierDir, "max_bytes", st.TierMaxBytes)
+	return cache.New(store.NewTieredStore(fastMain, main, opts(false)...), store.NewTieredStore(fastPR, pr, opts(true)...)), janitor, nil
 }

@@ -1,0 +1,47 @@
+{{- if include "remote-cache.statefulWorkload" . }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "remote-cache.fullname" . }}
+  labels:
+    {{- include "remote-cache.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  serviceName: {{ include "remote-cache.fullname" . }}
+  podManagementPolicy: Parallel
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: {{ if eq .Values.storage.backend "disk" }}Retain{{ else }}Delete{{ end }}
+    whenScaled: {{ if eq .Values.storage.backend "disk" }}Retain{{ else }}Delete{{ end }}
+  selector:
+    matchLabels:
+      {{- include "remote-cache.selectorLabels" . | nindent 6 }}
+  template:
+    {{- include "remote-cache.podTemplate" . | nindent 4 }}
+  volumeClaimTemplates:
+    {{- if eq .Values.storage.backend "disk" }}
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- with .Values.storage.disk.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.disk.size | quote }}
+    {{- end }}
+    {{- if .Values.diskTier.enabled }}
+    - metadata:
+        name: disk-tier
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- with .Values.diskTier.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.diskTier.size | quote }}
+    {{- end }}
+{{- end }}

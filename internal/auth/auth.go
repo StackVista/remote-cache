@@ -4,24 +4,34 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/sync/singleflight"
 )
 
 // Role names the kind of caller making a request.
 type Role string
 
 const (
-	RoleCIMain    Role = "ci-main"
-	RoleCIPR      Role = "ci-pr"
-	RoleDeveloper Role = "developer"
+	RoleCIMain      Role = "ci-main"
+	RoleCIMainRead  Role = "ci-main-read"
+	RoleCIPR        Role = "ci-pr"
+	RoleDeveloper   Role = "developer"
+	RoleDeveloperPR Role = "developer-pr"
 )
 
 func (r Role) Valid() bool {
 	switch r {
-	case RoleCIMain, RoleCIPR, RoleDeveloper:
+	case RoleCIMain, RoleCIMainRead, RoleCIPR, RoleDeveloper, RoleDeveloperPR:
 		return true
 	}
 	return false
@@ -42,12 +52,14 @@ func (r Role) WriteLevel() Level {
 	return ""
 }
 
-// ReadLevels returns the levels to consult, in fallback order.
+// ReadLevels returns the levels to consult, in fallback order. Only ci-pr and
+// developer-pr read the pr level, which pull requests can write: neither
+// main-branch jobs nor developer may depend on it.
 func (r Role) ReadLevels() []Level {
-	if r == RoleCIMain {
-		return []Level{LevelMain}
+	if r == RoleCIPR || r == RoleDeveloperPR {
+		return []Level{LevelMain, LevelPR}
 	}
-	return []Level{LevelMain, LevelPR}
+	return []Level{LevelMain}
 }
 
 // Level identifies one of the two cache namespaces. Levels live next to roles
@@ -73,25 +85,85 @@ type UserSource interface {
 	Lookup(username string) (*User, bool)
 }
 
+const (
+	// Cost is the only bcrypt cost the users file accepts, so unknown usernames
+	// (verified against dummyHash) cost the same as wrong tokens.
+	Cost = 12
+	// DefaultCacheTTL bounds how long a verified credential stays cached. A
+	// changed users file invalidates entries sooner, so this only caps memory
+	// residency and how often a token pays bcrypt again.
+	DefaultCacheTTL = 5 * time.Minute
+	// DefaultCacheSize bounds the cache; only valid credentials enter it.
+	DefaultCacheSize = 1024
+)
+
 // Authenticator parses Authorization headers and resolves users via the
-// supplied UserSource. Verification uses bcrypt; failures (including
-// missing users) still run a dummy bcrypt comparison to keep latency
-// uniform and avoid leaking user existence by timing.
+// supplied UserSource. Successful bcrypt verifications are cached briefly,
+// keyed by an HMAC of username, stored hash and presented password. Unknown
+// users are verified against a dummy hash so timing does not reveal which
+// usernames exist.
 type Authenticator struct {
-	users     UserSource
-	dummyHash []byte
+	users    UserSource
+	verify   func(hash, password []byte) bool
+	cacheKey []byte
+	cache    *expirable.LRU[[sha256.Size]byte, struct{}]
+	flight   singleflight.Group
 }
 
-// New builds an Authenticator. It generates a dummy bcrypt hash once so
-// missing-user lookups still pay bcrypt CPU time. Generation takes ~200ms
-// at DefaultCost; we eat it at startup, not per request.
-func New(users UserSource) *Authenticator {
-	dummy, err := bcrypt.GenerateFromPassword([]byte("dummy"), bcrypt.DefaultCost)
-	if err != nil {
-		// bcrypt.GenerateFromPassword only errors on invalid cost; DefaultCost is valid.
-		panic("bcrypt dummy hash generation: " + err.Error())
+// Option configures an Authenticator.
+type Option func(*Authenticator)
+
+// WithCache sizes the verified-credential cache; ttl <= 0 disables it.
+func WithCache(size int, ttl time.Duration) Option {
+	return func(a *Authenticator) {
+		a.cache = nil
+		if ttl > 0 && size > 0 {
+			a.cache = expirable.NewLRU[[sha256.Size]byte, struct{}](size, nil, ttl)
+		}
 	}
-	return &Authenticator{users: users, dummyHash: dummy}
+}
+
+// WithVerifier replaces the bcrypt comparison.
+func WithVerifier(verify func(hash, password []byte) bool) Option {
+	return func(a *Authenticator) { a.verify = verify }
+}
+
+// New builds an Authenticator.
+func New(users UserSource, opts ...Option) *Authenticator {
+	a := &Authenticator{
+		users: users,
+		verify: func(hash, password []byte) bool {
+			return bcrypt.CompareHashAndPassword(hash, password) == nil
+		},
+		cacheKey: make([]byte, sha256.Size),
+	}
+	if _, err := rand.Read(a.cacheKey); err != nil {
+		panic("cache key generation: " + err.Error())
+	}
+	WithCache(DefaultCacheSize, DefaultCacheTTL)(a)
+	for _, o := range opts {
+		o(a)
+	}
+	return a
+}
+
+// dummyHash is a cost-Cost bcrypt hash of a discarded random value.
+var dummyHash = []byte("$2a$12$gD9c/sCoZjZSxHsPl3hjTeiW753jYCow/GREo0o5ugsZxsVkviDwi")
+
+// credentialKey is HMAC-SHA256 over the length-prefixed username, stored hash
+// and presented password. A changed hash yields a different key, so reloading
+// the users file invalidates stale entries without a flush.
+func (a *Authenticator) credentialKey(username string, hash, password []byte) [sha256.Size]byte {
+	m := hmac.New(sha256.New, a.cacheKey)
+	var n [8]byte
+	for _, part := range [][]byte{[]byte(username), hash, password} {
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		m.Write(n[:])
+		m.Write(part)
+	}
+	var key [sha256.Size]byte
+	m.Sum(key[:0])
+	return key
 }
 
 type ctxKey struct{ name string }
@@ -142,12 +214,10 @@ func (a *Authenticator) RequireAuth(next http.Handler) http.Handler {
 }
 
 func (a *Authenticator) authenticate(r *http.Request) (*User, bool) {
-	header := r.Header.Get("Authorization")
-	const prefix = "Bearer "
-	if !strings.HasPrefix(header, prefix) {
+	token, ok := credentials(r.Header.Get("Authorization"))
+	if !ok {
 		return nil, false
 	}
-	token := header[len(prefix):]
 	idx := strings.IndexByte(token, ':')
 	if idx <= 0 || idx == len(token)-1 {
 		return nil, false
@@ -156,20 +226,54 @@ func (a *Authenticator) authenticate(r *http.Request) (*User, bool) {
 	password := []byte(token[idx+1:])
 
 	user, ok := a.users.Lookup(username)
-	hash := a.dummyHash
-	if ok {
-		hash = user.PasswordHash
-	}
-	// bcrypt regardless of user existence to make timing independent of the
-	// users map. Latency leaks at most the bcrypt cost factor, not which
-	// usernames are valid.
-	if err := bcrypt.CompareHashAndPassword(hash, password); err != nil {
+	if !ok {
+		a.verify(dummyHash, password)
 		return nil, false
 	}
-	if !ok {
+	if !a.verifyCached(user, password) {
 		return nil, false
 	}
 	return user, true
+}
+
+func (a *Authenticator) verifyCached(user *User, password []byte) bool {
+	if a.cache == nil {
+		return a.verify(user.PasswordHash, password)
+	}
+	key := a.credentialKey(user.Username, user.PasswordHash, password)
+	if _, hit := a.cache.Get(key); hit {
+		return true
+	}
+	// Concurrent requests with the same credential share one verification.
+	v, _, _ := a.flight.Do(string(key[:]), func() (any, error) {
+		ok := a.verify(user.PasswordHash, password)
+		if ok {
+			a.cache.Add(key, struct{}{})
+		}
+		return ok, nil
+	})
+	return v.(bool)
+}
+
+// credentials extracts "username:secret" from either `Bearer username:secret`
+// or `Basic base64(username:secret)`. Bazel-style clients, sbt among them,
+// can only send Basic.
+func credentials(header string) (string, bool) {
+	scheme, value, found := strings.Cut(header, " ")
+	if !found {
+		return "", false
+	}
+	switch {
+	case strings.EqualFold(scheme, "Bearer"):
+		return value, true
+	case strings.EqualFold(scheme, "Basic"):
+		raw, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return "", false
+		}
+		return string(raw), true
+	}
+	return "", false
 }
 
 // StaticUsers is a UserSource backed by an in-memory map. Useful for tests

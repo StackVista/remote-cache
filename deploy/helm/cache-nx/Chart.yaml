@@ -1,6 +1,0 @@
-apiVersion: v2
-name: cache-nx
-description: Self-hosted Nx remote cache with S3 backend, role-based auth, and IRSA support.
-type: application
-version: 0.1.0
-appVersion: "0.1.0"

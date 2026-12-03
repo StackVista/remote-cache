@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 
-	"cache-nx/internal/auth"
-	"cache-nx/internal/store"
+	"remote-cache/internal/auth"
+	"remote-cache/internal/store"
 )
 
 // ErrForbidden is returned when the role is not permitted to perform the
@@ -69,7 +69,7 @@ func (c *Cache) Has(role auth.Role, hash string) (HasResult, error) {
 }
 
 // Put writes to the level the role owns. Returns ErrForbidden if the role
-// cannot write (developer), store.ErrAlreadyExists on duplicate hash.
+// cannot write, store.ErrAlreadyExists on duplicate hash.
 func (c *Cache) Put(role auth.Role, hash string, r io.Reader, size int64) (auth.Level, error) {
 	if !role.CanWrite() {
 		return "", ErrForbidden
@@ -79,4 +79,15 @@ func (c *Cache) Put(role auth.Role, hash string, r io.Reader, size int64) (auth.
 		return lvl, err
 	}
 	return lvl, nil
+}
+
+// Replace overwrites the entry in the level the role owns, atomically. It is
+// for entries whose key does not identify their content (Bazel action
+// results); a role can only replace within its own write level.
+func (c *Cache) Replace(role auth.Role, hash string, r io.Reader, size int64) (auth.Level, error) {
+	if !role.CanWrite() {
+		return "", ErrForbidden
+	}
+	lvl := role.WriteLevel()
+	return lvl, c.stores[lvl].Replace(hash, r, size)
 }

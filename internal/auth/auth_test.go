@@ -1,13 +1,14 @@
 package auth_test
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
 
-	"cache-nx/internal/auth"
+	"remote-cache/internal/auth"
 )
 
 func mustHash(t *testing.T, pw string) []byte {
@@ -18,6 +19,8 @@ func mustHash(t *testing.T, pw string) []byte {
 	}
 	return h
 }
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
 func newAuthenticator(t *testing.T) *auth.Authenticator {
 	t.Helper()
@@ -44,7 +47,14 @@ func TestRequireAuthOutcomes(t *testing.T) {
 		want   int
 	}{
 		{"missing", "", 401},
-		{"wrong scheme", "Basic abc", 401},
+		{"wrong scheme", "Digest abc", 401},
+		{"basic not base64", "Basic !!!", 401},
+		{"basic no colon", "Basic " + b64("alice"), 401},
+		{"basic unknown user", "Basic " + b64("ghost:s1"), 401},
+		{"basic wrong secret", "Basic " + b64("alice:WRONG"), 401},
+		{"basic ok", "Basic " + b64("alice:s1"), 200},
+		{"basic scheme case-insensitive", "basic " + b64("alice:s1"), 200},
+		{"bearer scheme case-insensitive", "bearer alice:s1", 200},
 		{"no colon", "Bearer alice", 401},
 		{"empty secret", "Bearer alice:", 401},
 		{"empty user", "Bearer :s1", 401},
@@ -78,8 +88,10 @@ func TestRoleCapabilities(t *testing.T) {
 		rl    []auth.Level
 	}{
 		{auth.RoleCIMain, true, auth.LevelMain, []auth.Level{auth.LevelMain}},
+		{auth.RoleCIMainRead, false, "", []auth.Level{auth.LevelMain}},
 		{auth.RoleCIPR, true, auth.LevelPR, []auth.Level{auth.LevelMain, auth.LevelPR}},
-		{auth.RoleDeveloper, false, "", []auth.Level{auth.LevelMain, auth.LevelPR}},
+		{auth.RoleDeveloper, false, "", []auth.Level{auth.LevelMain}},
+		{auth.RoleDeveloperPR, false, "", []auth.Level{auth.LevelMain, auth.LevelPR}},
 	}
 	for _, c := range cases {
 		if got := c.role.CanWrite(); got != c.write {
@@ -102,7 +114,7 @@ func TestRoleCapabilities(t *testing.T) {
 }
 
 func TestRoleValid(t *testing.T) {
-	if !auth.RoleCIMain.Valid() || !auth.RoleCIPR.Valid() || !auth.RoleDeveloper.Valid() {
+	if !auth.RoleCIMain.Valid() || !auth.RoleCIMainRead.Valid() || !auth.RoleCIPR.Valid() || !auth.RoleDeveloper.Valid() || !auth.RoleDeveloperPR.Valid() {
 		t.Fatal("known roles should be valid")
 	}
 	if auth.Role("nobody").Valid() {

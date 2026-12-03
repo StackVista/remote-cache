@@ -8,13 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
-	"cache-nx/internal/auth"
-	"cache-nx/internal/config"
+	"remote-cache/internal/auth"
+	"remote-cache/internal/config"
 )
 
 func writeUsers(t *testing.T, path, body string) {
@@ -24,12 +25,19 @@ func writeUsers(t *testing.T, path, body string) {
 	}
 }
 
+var hashes sync.Map
+
+// mustHash memoizes because cost-12 hashing is slow, especially under -race.
 func mustHash(t *testing.T, pw string) string {
 	t.Helper()
-	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
+	if h, ok := hashes.Load(pw); ok {
+		return h.(string)
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), auth.Cost)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hashes.Store(pw, string(h))
 	return string(h)
 }
 
@@ -125,9 +133,6 @@ users:
 
 	time.Sleep(30 * time.Millisecond)
 	future := time.Now().Add(2 * time.Second)
-	if err := os.Chtimes(p, future, future); err != nil {
-		t.Fatal(err)
-	}
 	updated := fmt.Sprintf(`
 users:
   - username: a
@@ -183,5 +188,40 @@ users:
 	time.Sleep(200 * time.Millisecond)
 	if _, ok := w.Lookup("a"); !ok {
 		t.Fatal("watcher dropped previous config on parse error")
+	}
+}
+
+func TestLoadRejectsNonBcryptWithoutLeaking(t *testing.T) {
+	for name, pw := range map[string]string{
+		"plaintext": "hunter2-plaintext",
+		"sha256":    "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		"truncated": mustHash(t, "x")[:30],
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "users.yaml")
+			writeUsers(t, p, fmt.Sprintf("users:\n  - username: u\n    password: %q\n    role: developer\n", pw))
+			_, err := config.Load(p)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if !strings.Contains(err.Error(), `"u"`) {
+				t.Fatalf("error does not name the user: %v", err)
+			}
+			if strings.Contains(err.Error(), pw) {
+				t.Fatalf("error leaks the hash: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsOtherBcryptCost(t *testing.T) {
+	h, err := bcrypt.GenerateFromPassword([]byte("x"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "users.yaml")
+	writeUsers(t, p, fmt.Sprintf("users:\n  - username: u\n    password: %q\n    role: developer\n", h))
+	if _, err := config.Load(p); err == nil || !strings.Contains(err.Error(), "must be 12") {
+		t.Fatalf("want cost error, got %v", err)
 	}
 }

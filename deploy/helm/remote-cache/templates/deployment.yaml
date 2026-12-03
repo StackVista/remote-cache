@@ -1,0 +1,15 @@
+{{- if not (include "remote-cache.statefulWorkload" .) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "remote-cache.fullname" . }}
+  labels:
+    {{- include "remote-cache.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "remote-cache.selectorLabels" . | nindent 6 }}
+  template:
+    {{- include "remote-cache.podTemplate" . | nindent 4 }}
+{{- end }}

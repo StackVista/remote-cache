@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Go tests, Helm validation and image smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test Go packages
+        run: go test -race ./...
+      - name: Vet Go packages
+        run: go vet ./...
+      - name: Lint the Helm chart
+        run: |
+          helm lint --strict deploy/helm/remote-cache --set storage.s3.bucket=ci --set users.existingSecret=ci
+          helm lint --strict deploy/helm/remote-cache --set storage.backend=disk --set storage.disk.maxBytes=1073741824 --set users.existingSecret=ci
+      - name: Build the image
+        run: docker build --platform linux/amd64 --tag remote-cache-local:amd64 .
+      - name: Smoke test the image as a non-root user
+        run: scripts/ci/smoke-image.sh remote-cache-local:amd64

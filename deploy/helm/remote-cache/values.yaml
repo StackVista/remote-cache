@@ -1,0 +1,99 @@
+image:
+  repository: ghcr.io/rb3ckers/remote-cache
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+affinity: {}
+tolerations: []
+
+replicas: 1
+
+podAnnotations: {}
+podLabels: {}
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+serviceAccount:
+  create: true
+  name: ""
+  roleArn: ""
+
+storage:
+  backend: s3
+  s3:
+    bucket: ""
+    prefix: ""
+    region: ""
+  disk:
+    size: 20Gi
+    maxBytes: 0
+    storageClassName: ""
+
+diskTier:
+  enabled: false
+  size: 10Gi
+  maxBytes: 0
+  storageClassName: ""
+
+bazel:
+  maxBlobBytes: 0
+  maxActionResultBytes: 0
+  maxSpoolBytes: 0
+  maxSpoolBytesPerUser: 0
+  uploadIdleTimeout: ""
+  uploadMaxDuration: ""
+  spool:
+    sizeLimit: 2Gi
+
+users:
+  existingSecret: ""
+  existingSecretKey: users.yaml
+  inline: ""
+
+service:
+  type: ClusterIP
+  port: 3000
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: remote-cache.example.com
+      paths:
+        - path: /health
+          pathType: Prefix
+        - path: /ac
+          pathType: Prefix
+        - path: /cas
+          pathType: Prefix
+        - path: /v1/cache
+          pathType: Prefix
+  tls: []
+
+gateway:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  hostnames: []
+  paths:
+    - /health
+    - /ac
+    - /cas
+    - /v1/cache
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+
+extraEnv: []

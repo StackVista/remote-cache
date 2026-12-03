@@ -15,7 +15,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 
-	"cache-nx/internal/auth"
+	"remote-cache/internal/auth"
 )
 
 // Users is an immutable snapshot of the users config.
@@ -56,8 +56,10 @@ func Load(path string) (*Users, error) {
 			return nil, fmt.Errorf("users[%d] %q: empty password (must be bcrypt hash)", i, e.Username)
 		}
 		hash := []byte(e.Password)
-		if _, err := bcrypt.Cost(hash); err != nil {
-			return nil, fmt.Errorf("users[%d] %q: password is not a valid bcrypt hash (use `cache-nx-hashpw` or `htpasswd -nBC 12 user`): %w", i, e.Username, err)
+		if cost, err := bcrypt.Cost(hash); err != nil {
+			return nil, fmt.Errorf("users[%d] %q: password is not a valid bcrypt hash (use `remote-cache-hashpw` or `htpasswd -nBC %d user`): %w", i, e.Username, auth.Cost, err)
+		} else if cost != auth.Cost {
+			return nil, fmt.Errorf("users[%d] %q: bcrypt cost %d, must be %d (use `remote-cache-hashpw`)", i, e.Username, cost, auth.Cost)
 		}
 		if !e.Role.Valid() {
 			return nil, fmt.Errorf("users[%d] %q: invalid role %q", i, e.Username, e.Role)

@@ -9,14 +9,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
-	"cache-nx/internal/auth"
-	"cache-nx/internal/cache"
-	"cache-nx/internal/metrics"
-	"cache-nx/internal/server"
-	"cache-nx/internal/store"
+	"remote-cache/internal/auth"
+	"remote-cache/internal/cache"
+	"remote-cache/internal/metrics"
+	"remote-cache/internal/server"
+	"remote-cache/internal/store"
 )
 
 func mustHash(t *testing.T, pw string) []byte {
@@ -31,41 +32,88 @@ func mustHash(t *testing.T, pw string) []byte {
 type testEnv struct {
 	srv     *httptest.Server
 	secrets map[string]string
+	root    string
 }
 
-func newTestEnv(t *testing.T) *testEnv {
+func newTestEnv(t *testing.T, opts ...setupOpt) *testEnv {
+	t.Helper()
+	return newTestEnvWith(t, func(root string) (store.Store, store.Store) {
+		main, err := store.NewDiskStore(filepath.Join(root, "main"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pr, err := store.NewDiskStore(filepath.Join(root, "pr"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return main, pr
+	}, opts...)
+}
+
+func newTestEnvWith(t *testing.T, mk func(root string) (store.Store, store.Store), opts ...setupOpt) *testEnv {
 	t.Helper()
 
 	root := t.TempDir()
-	main, err := store.NewDiskStore(filepath.Join(root, "main"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pr, err := store.NewDiskStore(filepath.Join(root, "pr"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	main, pr := mk(root)
 	c := cache.New(main, pr)
 
 	secrets := map[string]string{
 		"ci-main": "s-main",
+		"ci-read": "s-read",
 		"ci-pr":   "s-pr",
 		"dev":     "s-dev",
+		"dev-pr":  "s-dev-pr",
 	}
 	src := auth.NewStaticUsers(map[string]*auth.User{
 		"ci-main": {Username: "ci-main", PasswordHash: mustHash(t, secrets["ci-main"]), Role: auth.RoleCIMain},
+		"ci-read": {Username: "ci-read", PasswordHash: mustHash(t, secrets["ci-read"]), Role: auth.RoleCIMainRead},
 		"ci-pr":   {Username: "ci-pr", PasswordHash: mustHash(t, secrets["ci-pr"]), Role: auth.RoleCIPR},
 		"dev":     {Username: "dev", PasswordHash: mustHash(t, secrets["dev"]), Role: auth.RoleDeveloper},
+		"dev-pr":  {Username: "dev-pr", PasswordHash: mustHash(t, secrets["dev-pr"]), Role: auth.RoleDeveloperPR},
 	})
 
 	a := auth.New(src)
 	m := metrics.New()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	srv := httptest.NewServer(server.New(c, a, m, log))
+	su := newSetup(t, opts)
+	srv := httptest.NewServer(server.New(c, a, m, log, su.limits, su.spool))
 	t.Cleanup(srv.Close)
-	return &testEnv{srv: srv, secrets: secrets}
+	return &testEnv{srv: srv, secrets: secrets, root: root}
 }
+
+type setup struct {
+	limits server.Limits
+	spool  string
+}
+
+type setupOpt func(*setup)
+
+func newSetup(t *testing.T, opts []setupOpt) setup {
+	su := setup{limits: server.DefaultLimits(), spool: t.TempDir()}
+	for _, o := range opts {
+		o(&su)
+	}
+	return su
+}
+
+func bodyLimits(blob, ac int64) setupOpt {
+	return func(s *setup) { s.limits.MaxBlobBytes, s.limits.MaxActionResultBytes = blob, ac }
+}
+
+func spoolBytes(total, perUser int64) setupOpt {
+	return func(s *setup) { s.limits.Upload.MaxSpoolBytes, s.limits.Upload.MaxSpoolBytesPerUser = total, perUser }
+}
+
+func idleTimeout(d time.Duration) setupOpt {
+	return func(s *setup) { s.limits.Upload.IdleTimeout = d }
+}
+
+func maxDuration(d time.Duration) setupOpt {
+	return func(s *setup) { s.limits.Upload.MaxDuration = d }
+}
+
+func spoolDir(dir string) setupOpt { return func(s *setup) { s.spool = dir } }
 
 func (e *testEnv) tokenFor(username string) string {
 	return username + ":" + e.secrets[username]
@@ -179,10 +227,17 @@ func TestPutGetCIMain(t *testing.T) {
 func TestDeveloperReadOnly(t *testing.T) {
 	e := newTestEnv(t)
 	url := e.srv.URL + "/v1/cache/devkey"
-	resp := do(t, "PUT", url, e.tokenFor("dev"), []byte("nope"))
-	defer resp.Body.Close()
-	if resp.StatusCode != 403 {
-		t.Fatalf("dev PUT: got %d, want 403", resp.StatusCode)
+	for _, user := range []string{"dev", "dev-pr"} {
+		resp := do(t, "PUT", url, e.tokenFor(user), []byte("nope"))
+		resp.Body.Close()
+		if resp.StatusCode != 403 {
+			t.Fatalf("%s PUT: got %d, want 403", user, resp.StatusCode)
+		}
+	}
+	resp := do(t, "GET", url, e.tokenFor("ci-pr"), nil)
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("a refused PUT was stored: %d", resp.StatusCode)
 	}
 }
 
@@ -198,17 +253,20 @@ func TestReadFallbackMainThenPR(t *testing.T) {
 		t.Fatalf("ci-main PUT: %d", resp.StatusCode)
 	}
 
-	for _, hash := range []string{"mainhash", "prhash"} {
-		resp := do(t, "GET", e.srv.URL+"/v1/cache/"+hash, e.tokenFor("dev"), nil)
-		if resp.StatusCode != 200 {
-			t.Fatalf("dev GET %s: got %d, want 200", hash, resp.StatusCode)
+	for _, reader := range []string{"dev", "dev-pr", "ci-pr"} {
+		for _, hash := range []string{"mainhash", "prhash"} {
+			want := 200
+			if reader == "dev" && hash == "prhash" {
+				want = 404
+			}
+			for _, method := range []string{"GET", "HEAD"} {
+				resp := do(t, method, e.srv.URL+"/v1/cache/"+hash, e.tokenFor(reader), nil)
+				if resp.StatusCode != want {
+					t.Fatalf("%s %s %s: got %d, want %d", reader, method, hash, resp.StatusCode, want)
+				}
+				resp.Body.Close()
+			}
 		}
-		resp.Body.Close()
-		resp = do(t, "HEAD", e.srv.URL+"/v1/cache/"+hash, e.tokenFor("dev"), nil)
-		if resp.StatusCode != 200 {
-			t.Fatalf("dev HEAD %s: got %d, want 200", hash, resp.StatusCode)
-		}
-		resp.Body.Close()
 	}
 
 	resp := do(t, "GET", prURL, e.tokenFor("ci-main"), nil)

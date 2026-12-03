@@ -2,16 +2,16 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: {{ include "cache-nx.fullname" . }}
+  name: {{ include "remote-cache.fullname" . }}
   labels:
-    {{- include "cache-nx.labels" . | nindent 4 }}
+    {{- include "remote-cache.labels" . | nindent 4 }}
     {{- with .Values.metrics.serviceMonitor.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
   selector:
     matchLabels:
-      {{- include "cache-nx.selectorLabels" . | nindent 6 }}
+      {{- include "remote-cache.selectorLabels" . | nindent 6 }}
   endpoints:
     - port: http
       path: /metrics
