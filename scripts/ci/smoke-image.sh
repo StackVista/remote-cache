@@ -17,7 +17,7 @@ container="$(docker run --detach --platform linux/amd64 --read-only --cap-drop A
   --volume "$work/users.yaml:/etc/remote-cache/users.yaml:ro" \
   --publish 127.0.0.1::3000 "$image")"
 port="$(docker port "$container" 3000/tcp | sed 's/.*://')"
-for attempt in {1..30}; do
+for _ in {1..30}; do
   if curl --fail --silent --output /dev/null "http://127.0.0.1:${port}/health"; then
     status="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/ac/$(printf 'a%.0s' {1..64})")"
     test "$status" = 401

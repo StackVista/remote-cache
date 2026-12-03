@@ -312,7 +312,7 @@ Nothing was deployed from it, so install fresh rather than upgrading:
 - Nx entries moved under the `nx/` key prefix. An existing bucket or cache
   directory is not read at the old keys: expect a cold Nx cache.
 
-The Helm chart lives at `deploy/helm/remote-cache/`. Minimal install on EKS with
+The Helm chart lives at `deploy/helm/remote-cache/` and is published to the internal ChartMuseum on release. Minimal install on EKS with
 IRSA + S3:
 
 ```sh
@@ -392,10 +392,9 @@ Enable Prometheus scraping (requires the Prometheus Operator CRDs):
 
 ## Image and release
 
-`publish-cache-server-image.yml` builds the BCI image and pushes it to
-`ghcr.io/<owner>/remote-cache` on pushes to `main`, `<major>.<minor>.<patch>`
-tags (no `v` prefix, so `0.1.0` publishes image tag `0.1.0`, the chart's default
-`appVersion`) and manual dispatch
-(`gh workflow run publish-cache-server-image.yml --ref <branch>`); the run
-summary prints the image digest. `ci.yml` runs the tests, the chart lint and the
-image smoke test.
+`ci.yml` runs on pull requests, `main` and release tags: Go tests and vet, chart
+lint and kubeconform, the BCI image build, smoke test and Trivy secret and
+vulnerability scans, and Zizmor. Pushing a `<major>.<minor>.<patch>` tag (no `v`
+prefix) then signs and pushes `quay.io/stackstate/remote-cache:<tag>` and
+publishes the chart, packaged with that tag as its version and appVersion, to the
+internal ChartMuseum. Chart `image.tag` defaults to the chart's `appVersion`.

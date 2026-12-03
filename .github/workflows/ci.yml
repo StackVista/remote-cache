@@ -1,9 +1,16 @@
-name: CI
+name: CI and release
+
+run-name: >-
+  remote-cache -
+  ${{ github.event_name == 'pull_request' && format('PR #{0} {1}', github.event.number, github.event.pull_request.title) ||
+      github.ref_type == 'tag' && format('release {0}', github.ref_name) ||
+      format('main: {0}', github.event.head_commit.message) }}
 
 on:
   pull_request:
   push:
     branches: [main]
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
 
@@ -11,11 +18,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  LOCAL_IMAGE: local/remote-cache
+  IMAGE_REPO: quay.io/stackstate/remote-cache
+
 jobs:
-  verify:
-    name: Go tests, Helm validation and image smoke test
+  go-test-and-vet:
+    name: Go tests (race detector) and go vet
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -24,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -32,11 +43,250 @@ jobs:
         run: go test -race ./...
       - name: Vet Go packages
         run: go vet ./...
-      - name: Lint the Helm chart
+
+  helm-lint-and-kubeconform:
+    name: Helm lint (strict, S3 and disk backends) and kubeconform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install checksum-verified Helm and kubeconform
+        run: scripts/ci/install-tools.sh
+      - name: Lint the Helm chart for both storage backends
         run: |
           helm lint --strict deploy/helm/remote-cache --set storage.s3.bucket=ci --set users.existingSecret=ci
           helm lint --strict deploy/helm/remote-cache --set storage.backend=disk --set storage.disk.maxBytes=1073741824 --set users.existingSecret=ci
-      - name: Build the image
-        run: docker build --platform linux/amd64 --tag remote-cache-local:amd64 .
+      - name: Validate rendered manifests with kubeconform
+        run: |
+          chart=deploy/helm/remote-cache
+          helm template remote-cache "$chart" --set storage.s3.bucket=ci --set users.existingSecret=ci | kubeconform -strict -summary
+          helm template remote-cache "$chart" --set storage.s3.bucket=ci --set users.existingSecret=ci \
+            --set ingress.enabled=true | kubeconform -strict -summary
+          helm template remote-cache "$chart" --set storage.s3.bucket=ci --set users.existingSecret=ci \
+            --set metrics.serviceMonitor.enabled=true | kubeconform -strict -ignore-missing-schemas -summary
+          helm template remote-cache "$chart" --set storage.backend=disk --set storage.disk.maxBytes=1073741824 \
+            --set users.existingSecret=ci | kubeconform -strict -summary
+
+  docker-image-build-smoke-and-trivy-scan:
+    name: Docker image build, smoke test, Trivy secret scan and Trivy vulnerability scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Resolve image tag
+        id: meta
+        env:
+          SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${SHA:0:8}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Compute canonical OCI labels
+        id: labels
+        uses: StackVista/image-pipeline/.github/actions/apply-oci-labels@79dd6718168651ffc846eed98c3c0cb646eb15a0 # v1.0.1
+        with:
+          image-name: remote-cache
+          tag: ${{ steps.meta.outputs.tag }}
+          title: SUSE Observability Remote Cache
+          description: Self-hosted Nx and Bazel HTTP remote cache with S3 or disk storage and role-based auth.
+          component: remote-cache
+      - name: Build SUSE BCI image
+        env:
+          LABELS: ${{ steps.labels.outputs.labels }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          label_args=()
+          while IFS= read -r label; do
+            [ -n "$label" ] && label_args+=(--label "$label")
+          done <<< "$LABELS"
+          docker build --pull --platform linux/amd64 "${label_args[@]}" --tag "${LOCAL_IMAGE}:amd64" .
       - name: Smoke test the image as a non-root user
-        run: scripts/ci/smoke-image.sh remote-cache-local:amd64
+        run: scripts/ci/smoke-image.sh "${LOCAL_IMAGE}:amd64"
+      - name: Trivy secret scan (all severities) and Trivy vulnerability scan (HIGH,CRITICAL gate)
+        uses: StackVista/image-pipeline/.github/actions/scan-image@79dd6718168651ffc846eed98c3c0cb646eb15a0 # v1.0.1
+        with:
+          image: ${{ env.LOCAL_IMAGE }}:amd64
+          mode: gate
+          severity: HIGH,CRITICAL
+          with-grype: 'false'
+          upload-sarif: 'false'
+      - name: Save the tested image
+        if: ${{ github.ref_type == 'tag' }}
+        run: |
+          mkdir -p delivery
+          docker save "${LOCAL_IMAGE}:amd64" --output delivery/image-amd64.tar
+      - name: Retain the tested image for release
+        if: ${{ github.ref_type == 'tag' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: delivery
+          path: delivery/
+          retention-days: 7
+          if-no-files-found: error
+
+  workflow-security-lint:
+    name: Workflow security lint (Zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit workflows, composite actions and Dependabot configuration
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .
+          collect: workflows,actions,dependabot
+          strict-collection: 'true'
+          advanced-security: false
+
+  required-checks:
+    name: Required CI gate
+    if: ${{ always() }}
+    needs:
+      - go-test-and-vet
+      - helm-lint-and-kubeconform
+      - docker-image-build-smoke-and-trivy-scan
+      - workflow-security-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Reject failed, cancelled or skipped validation jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "${NEEDS}"
+          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<< "${NEEDS}" > /dev/null; then
+            echo "::error::Every validation job must succeed"
+            exit 1
+          fi
+
+  docker-image-sign-and-push-to-quay:
+    name: Docker image Trivy secret scan, cosign sign and push to Quay
+    needs: required-checks
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the tested image from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: delivery
+          path: delivery
+      - name: Scan, push and sign the tested image
+        uses: StackVista/image-pipeline/.github/actions/scan-sign-push@79dd6718168651ffc846eed98c3c0cb646eb15a0 # v1.0.1
+        with:
+          image: quay.io/stackstate/remote-cache
+          tags: ${{ github.ref_name }}
+          arches: amd64
+          tarball-dir: delivery
+          with-grype: 'false'
+          upload-sarif: 'false'
+          target-registry: quay.io
+          target-registry-user: ${{ vars.QUAY_USER }}
+          target-registry-password: ${{ secrets.QUAY_PASSWORD }}
+
+  helm-chart-publish-to-chartmuseum:
+    name: Helm chart package and publish to internal ChartMuseum
+    needs: docker-image-sign-and-push-to-quay
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install checksum-verified Helm and kubeconform
+        run: scripts/ci/install-tools.sh
+      - name: Package the chart with the release tag as chart and app version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: helm package deploy/helm/remote-cache --version "$TAG" --app-version "$TAG" --destination delivery
+      - name: Publish the chart to internal ChartMuseum
+        env:
+          CHARTMUSEUM_INTERNAL_URL: ${{ secrets.CHARTMUSEUM_INTERNAL_URL }}
+          CHARTMUSEUM_INTERNAL_USERNAME: ${{ secrets.CHARTMUSEUM_INTERNAL_USERNAME }}
+          CHARTMUSEUM_INTERNAL_PASSWORD: ${{ secrets.CHARTMUSEUM_INTERNAL_PASSWORD }}
+        run: python3 scripts/ci/publish-chart.py delivery
+
+  cerberus-notify-on-main-fail:
+    name: Cerberus notify on main failure
+    needs:
+      - go-test-and-vet
+      - helm-lint-and-kubeconform
+      - docker-image-build-smoke-and-trivy-scan
+      - workflow-security-lint
+      - required-checks
+    if: ${{ always() && contains(needs.*.result, 'failure') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Notify Slack via Cerberus
+        env:
+          CERBERUS_LAMBDA_URL: ${{ secrets.CERBERUS_LAMBDA_URL }}
+          CERBERUS_API_TOKEN: ${{ secrets.CERBERUS_API_TOKEN }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          BRANCH: ${{ github.ref_name }}
+          PIPELINE: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          SLACK_CHANNEL: ${{ vars.SLACK_CI_REPORT_CHANNEL }}
+        run: |
+          COMMIT_TITLE=$(echo "${COMMIT_MESSAGE}" | head -n1)
+          curl --fail --show-error --silent \
+            -X POST "${CERBERUS_LAMBDA_URL}" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${CERBERUS_API_TOKEN}" \
+            -d "$(jq -n \
+              --arg repo "${REPOSITORY}" \
+              --arg branch "${BRANCH}" \
+              --arg pipeline "${PIPELINE}" \
+              --arg sha "${COMMIT_SHA}" \
+              --arg title "${COMMIT_TITLE}" \
+              --arg channel "${SLACK_CHANNEL}" \
+              '{
+                action: "notify",
+                context: {
+                  platform: "github",
+                  "project.id": $repo,
+                  "project.slug": $repo,
+                  "project.name": "Remote Cache",
+                  branch: $branch,
+                  pipeline: $pipeline,
+                  "commit.sha": $sha,
+                  "commit.title": $title,
+                  suite: "build",
+                  channel: $channel
+                }
+              }'
+            )"
