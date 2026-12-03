@@ -396,6 +396,6 @@ Enable Prometheus scraping (requires the Prometheus Operator CRDs):
 `ci.yml` runs on pull requests, `main` and release tags: Go tests and vet, chart
 lint and kubeconform, the BCI image build, smoke test and Trivy secret and
 vulnerability scans, and Zizmor. Pushing a `<major>.<minor>.<patch>` tag (no `v`
-prefix) on a commit that is on `main` then signs and pushes `quay.io/stackstate/remote-cache:<tag>` and
-publishes the chart, packaged with that tag as its version and appVersion, to the
-internal ChartMuseum. Chart `image.tag` defaults to the chart's `appVersion`.
+prefix) on a commit that is on `main` then signs and pushes
+`quay.io/stackstate/remote-cache:<tag>` and publishes the chart, packaged with
+that tag as its version and appVersion, to the internal ChartMuseum. Chart `image.tag` defaults to the chart's `appVersion`.
