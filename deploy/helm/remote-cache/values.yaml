@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/rb3ckers/remote-cache
+  repository: quay.io/stackstate/remote-cache
   tag: ""
   digest: ""
   pullPolicy: IfNotPresent
