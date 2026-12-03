@@ -244,6 +244,7 @@ front of each level's backend (typically S3). Off by default.
 
 ```sh
 mise install
+scripts/ci/install-tools.sh   # checksum-pinned helm and kubeconform into .bin/
 go build -o bin/remote-cache .
 
 go build -o bin/remote-cache-hashpw ./cmd/remote-cache-hashpw
@@ -395,6 +396,6 @@ Enable Prometheus scraping (requires the Prometheus Operator CRDs):
 `ci.yml` runs on pull requests, `main` and release tags: Go tests and vet, chart
 lint and kubeconform, the BCI image build, smoke test and Trivy secret and
 vulnerability scans, and Zizmor. Pushing a `<major>.<minor>.<patch>` tag (no `v`
-prefix) then signs and pushes `quay.io/stackstate/remote-cache:<tag>` and
+prefix) on a commit that is on `main` then signs and pushes `quay.io/stackstate/remote-cache:<tag>` and
 publishes the chart, packaged with that tag as its version and appVersion, to the
 internal ChartMuseum. Chart `image.tag` defaults to the chart's `appVersion`.

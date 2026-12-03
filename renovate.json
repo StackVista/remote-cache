@@ -16,6 +16,24 @@
         "registry.suse.com/bci/bci-micro"
       ],
       "allowedVersions": "/^15\\.7([.-]|$)/"
+    },
+    {
+      "description": "Refresh pinned CI tool checksums when Renovate bumps their versions",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchFileNames": [
+        "scripts/ci/install-tools.sh"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "bash scripts/ci/update-tool-checksums.sh"
+        ],
+        "fileFilters": [
+          "scripts/ci/install-tools.sh"
+        ],
+        "executionMode": "branch"
+      }
     }
   ]
 }

@@ -12,5 +12,8 @@ jobs:
   renovate:
     if: github.ref == 'refs/heads/main'
     uses: StackVista/renovate-config/.github/workflows/renovate.yml@d0c369893bc063c4f07752c785954cbc374771c8 # v1.3.0
+    with:
+      allowed_commands: >-
+        ["^bash scripts/ci/update-tool-checksums\\.sh$"]
     secrets:
       RENOVATE_GH_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_GH_APP_PRIVATE_KEY }}
