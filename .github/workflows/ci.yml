@@ -184,9 +184,31 @@ jobs:
             exit 1
           fi
 
+  release-tag-on-main:
+    name: Release tag points at a commit on main
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject tags whose commit is not reachable from main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
+            echo "::error::Tag ${TAG} does not point at a commit on main"
+            exit 1
+          fi
+
   docker-image-sign-and-push-to-quay:
     name: Docker image Trivy secret scan, cosign sign and push to Quay
-    needs: required-checks
+    needs: [required-checks, release-tag-on-main]
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -237,56 +259,3 @@ jobs:
           CHARTMUSEUM_INTERNAL_USERNAME: ${{ secrets.CHARTMUSEUM_INTERNAL_USERNAME }}
           CHARTMUSEUM_INTERNAL_PASSWORD: ${{ secrets.CHARTMUSEUM_INTERNAL_PASSWORD }}
         run: python3 scripts/ci/publish-chart.py delivery
-
-  cerberus-notify-on-main-fail:
-    name: Cerberus notify on main failure
-    needs:
-      - go-test-and-vet
-      - helm-lint-and-kubeconform
-      - docker-image-build-smoke-and-trivy-scan
-      - workflow-security-lint
-      - required-checks
-    if: ${{ always() && contains(needs.*.result, 'failure') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Notify Slack via Cerberus
-        env:
-          CERBERUS_LAMBDA_URL: ${{ secrets.CERBERUS_LAMBDA_URL }}
-          CERBERUS_API_TOKEN: ${{ secrets.CERBERUS_API_TOKEN }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          BRANCH: ${{ github.ref_name }}
-          PIPELINE: ${{ github.run_id }}
-          COMMIT_SHA: ${{ github.sha }}
-          REPOSITORY: ${{ github.repository }}
-          SLACK_CHANNEL: ${{ vars.SLACK_CI_REPORT_CHANNEL }}
-        run: |
-          COMMIT_TITLE=$(echo "${COMMIT_MESSAGE}" | head -n1)
-          curl --fail --show-error --silent \
-            -X POST "${CERBERUS_LAMBDA_URL}" \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${CERBERUS_API_TOKEN}" \
-            -d "$(jq -n \
-              --arg repo "${REPOSITORY}" \
-              --arg branch "${BRANCH}" \
-              --arg pipeline "${PIPELINE}" \
-              --arg sha "${COMMIT_SHA}" \
-              --arg title "${COMMIT_TITLE}" \
-              --arg channel "${SLACK_CHANNEL}" \
-              '{
-                action: "notify",
-                context: {
-                  platform: "github",
-                  "project.id": $repo,
-                  "project.slug": $repo,
-                  "project.name": "Remote Cache",
-                  branch: $branch,
-                  pipeline: $pipeline,
-                  "commit.sha": $sha,
-                  "commit.title": $title,
-                  suite: "build",
-                  channel: $channel
-                }
-              }'
-            )"
