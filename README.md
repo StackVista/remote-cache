@@ -248,13 +248,15 @@ scripts/ci/install-tools.sh   # checksum-pinned helm and kubeconform into .bin/
 go build -o bin/remote-cache .
 
 go build -o bin/remote-cache-hashpw ./cmd/remote-cache-hashpw
+CI_PASSWORD="$(openssl rand -hex 16)"
+DEV_PASSWORD="$(openssl rand -hex 16)"
 {
   echo "users:"
   echo "  - username: ci-main"
-  echo "    password: \"$(echo -n devpw-main | ./bin/remote-cache-hashpw)\""
+  echo "    password: \"$(echo "$CI_PASSWORD" | ./bin/remote-cache-hashpw)\""
   echo "    role: ci-main"
   echo "  - username: dev"
-  echo "    password: \"$(echo -n devpw-dev | ./bin/remote-cache-hashpw)\""
+  echo "    password: \"$(echo "$DEV_PASSWORD" | ./bin/remote-cache-hashpw)\""
   echo "    role: developer"
 } > users.dev.yaml
 
@@ -264,11 +266,11 @@ USERS_CONFIG_FILE=./users.dev.yaml ./bin/remote-cache
 Then:
 
 ```sh
-curl -X PUT -H 'Authorization: Bearer ci-main:devpw-main' --data-binary @some.tar http://localhost:3000/v1/cache/abc
-curl -H 'Authorization: Bearer dev:devpw-dev' http://localhost:3000/v1/cache/abc -o out.tar
+curl -X PUT -H "Authorization: Bearer ci-main:$CI_PASSWORD" --data-binary @some.tar http://localhost:3000/v1/cache/abc
+curl -H "Authorization: Bearer dev:$DEV_PASSWORD" http://localhost:3000/v1/cache/abc -o out.tar
 
 h=$(sha256sum some.tar | cut -d' ' -f1)
-curl -u ci-main:devpw-main -X PUT --data-binary @some.tar http://localhost:3000/cas/$h
+curl -u "ci-main:$CI_PASSWORD" -X PUT --data-binary @some.tar http://localhost:3000/cas/$h
 ```
 
 ## Tests

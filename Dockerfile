@@ -9,6 +9,10 @@ COPY *.go ./
 COPY internal ./internal
 RUN CGO_ENABLED=0 go build -ldflags='-s -w' -o /out/remote-cache .
 
+FROM build AS hashpw
+COPY cmd ./cmd
+RUN CGO_ENABLED=0 go build -o /out/remote-cache-hashpw ./cmd/remote-cache-hashpw
+
 FROM ${BASE_IMAGE}
 COPY --from=build /out/remote-cache /usr/local/bin/remote-cache
 ENV LISTEN_ADDR=:3000 \
