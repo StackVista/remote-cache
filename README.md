@@ -315,8 +315,8 @@ Nothing was deployed from it, so install fresh rather than upgrading:
 - Nx entries moved under the `nx/` key prefix. An existing bucket or cache
   directory is not read at the old keys: expect a cold Nx cache.
 
-The Helm chart lives at `deploy/helm/remote-cache/` and is published to the internal ChartMuseum on release. Minimal install on EKS with
-IRSA + S3:
+The Helm chart lives at `deploy/helm/remote-cache/` and is published to the
+internal ChartMuseum on release. Minimal install on EKS with IRSA + S3:
 
 ```sh
 kubectl create secret generic remote-cache-users \
@@ -400,4 +400,5 @@ lint and kubeconform, the BCI image build, smoke test and Trivy secret and
 vulnerability scans, and Zizmor. Pushing a `<major>.<minor>.<patch>` tag (no `v`
 prefix) on a commit that is on `main` then signs and pushes
 `quay.io/stackstate/remote-cache:<tag>` and publishes the chart, packaged with
-that tag as its version and appVersion, to the internal ChartMuseum. Chart `image.tag` defaults to the chart's `appVersion`.
+that tag as its version and appVersion, to the internal ChartMuseum. Chart
+`image.tag` defaults to the chart's `appVersion`.

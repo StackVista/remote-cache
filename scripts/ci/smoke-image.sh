@@ -2,7 +2,7 @@
 set -euo pipefail
 image="$1"
 work="$(mktemp -d)"
-trap 'docker rm --force "$container" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+trap 'docker rm --force "$container" >/dev/null 2>&1 || true; docker rmi remote-cache-hashpw:smoke >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 container=""
 docker build --quiet --platform linux/amd64 --target hashpw --tag remote-cache-hashpw:smoke . >/dev/null
 password="$(openssl rand -hex 16)"
