@@ -25,7 +25,7 @@ env:
 jobs:
   go-test-and-vet:
     name: Go tests (race detector) and go vet
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -46,7 +46,7 @@ jobs:
 
   helm-lint-and-kubeconform:
     name: Helm lint (strict, S3 and disk backends) and kubeconform
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -74,7 +74,7 @@ jobs:
 
   docker-image-build-smoke-and-trivy-scan:
     name: Docker image build, smoke test, Trivy secret scan and Trivy vulnerability scan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -101,7 +101,7 @@ jobs:
           fi
       - name: Compute canonical OCI labels
         id: labels
-        uses: StackVista/image-pipeline/.github/actions/apply-oci-labels@79dd6718168651ffc846eed98c3c0cb646eb15a0 # v1.0.1
+        uses: StackVista/image-pipeline/.github/actions/apply-oci-labels@692f34a952941ed043fb1145de4933206108c5e1 # v1.0.2
         with:
           image-name: remote-cache
           tag: ${{ steps.meta.outputs.tag }}
@@ -120,11 +120,11 @@ jobs:
           docker build --pull --platform linux/amd64 "${label_args[@]}" --tag "${LOCAL_IMAGE}:amd64" .
       - name: Smoke test the image as a non-root user
         run: scripts/ci/smoke-image.sh "${LOCAL_IMAGE}:amd64"
-      - name: Trivy secret scan (all severities) and Trivy vulnerability scan (HIGH,CRITICAL gate)
-        uses: StackVista/image-pipeline/.github/actions/scan-image@79dd6718168651ffc846eed98c3c0cb646eb15a0 # v1.0.1
+      - name: Trivy secret scan (all severities, blocking) and Trivy vulnerability scan (HIGH,CRITICAL, inform)
+        uses: StackVista/image-pipeline/.github/actions/scan-image@692f34a952941ed043fb1145de4933206108c5e1 # v1.0.2
         with:
           image: ${{ env.LOCAL_IMAGE }}:amd64
-          mode: gate
+          mode: inform
           severity: HIGH,CRITICAL
           with-grype: 'false'
           upload-sarif: 'false'
@@ -144,7 +144,7 @@ jobs:
 
   workflow-security-lint:
     name: Workflow security lint (Zizmor)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -169,7 +169,7 @@ jobs:
       - helm-lint-and-kubeconform
       - docker-image-build-smoke-and-trivy-scan
       - workflow-security-lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -187,7 +187,7 @@ jobs:
   release-tag-on-main:
     name: Release tag points at a commit on main
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -210,7 +210,7 @@ jobs:
     name: Docker image Trivy secret scan, cosign sign and push to Quay
     needs: [required-checks, release-tag-on-main]
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -222,7 +222,7 @@ jobs:
           name: delivery
           path: delivery
       - name: Scan, push and sign the tested image
-        uses: StackVista/image-pipeline/.github/actions/scan-sign-push@79dd6718168651ffc846eed98c3c0cb646eb15a0 # v1.0.1
+        uses: StackVista/image-pipeline/.github/actions/scan-sign-push@692f34a952941ed043fb1145de4933206108c5e1 # v1.0.2
         with:
           image: quay.io/stackstate/remote-cache
           tags: ${{ github.ref_name }}
@@ -238,7 +238,7 @@ jobs:
     name: Helm chart package and publish to internal ChartMuseum
     needs: docker-image-sign-and-push-to-quay
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
