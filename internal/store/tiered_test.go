@@ -316,3 +316,28 @@ func TestDiskStoreAccessTrackingBumpsMtime(t *testing.T) {
 		t.Fatal("untracked store must not touch files")
 	}
 }
+
+type commitThenFailStore struct{ store.Store }
+
+func (c commitThenFailStore) Put(ctx context.Context, k string, r io.Reader, n int64) error {
+	if err := c.Store.Put(ctx, k, r, n); err != nil {
+		return err
+	}
+	return errors.New("client went away after commit")
+}
+
+func TestTieredFailedBackingPutDropsStaleFastCopy(t *testing.T) {
+	ctx := context.Background()
+	fd, _ := store.NewDiskStore(t.TempDir())
+	bd, _ := store.NewDiskStore(t.TempDir())
+	if err := fd.Put(ctx, "k", strings.NewReader("old"), 3); err != nil {
+		t.Fatal(err)
+	}
+	tier := store.NewTieredStore(fd, commitThenFailStore{bd})
+	if err := tier.Put(ctx, "k", strings.NewReader("new"), 3); err == nil {
+		t.Fatal("expected backing error")
+	}
+	if ok, _ := fd.Has(ctx, "k"); ok {
+		t.Fatal("stale fast copy kept after failed backing put")
+	}
+}

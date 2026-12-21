@@ -148,13 +148,18 @@ func (t *TieredStore) Has(ctx context.Context, key string) (bool, error) {
 // Put writes the backing store first. The fast tier is then refreshed when r
 // can be rewound; otherwise any stale fast copy is dropped and the entry fills
 // on first read. Fills of the previous content are cancelled first, so none of
-// them can publish after the new content was acknowledged.
+// them can publish after the new content was acknowledged. A failed backing
+// write also drops the fast copy, as it may have committed before failing.
 func (t *TieredStore) Put(ctx context.Context, key string, r io.Reader, size int64) error {
-	if err := t.backing.Put(ctx, key, r, size); err != nil {
+	err := t.backing.Put(ctx, key, r, size)
+	if t.cacheable != nil && !t.cacheable(key) {
 		return err
 	}
-	if t.cacheable != nil && !t.cacheable(key) {
-		return nil
+	if err != nil {
+		if !errors.Is(err, ErrAlreadyExists) {
+			t.invalidate(key)
+		}
+		return err
 	}
 	t.invalidate(key)
 	rs, ok := r.(io.ReadSeeker)
@@ -176,13 +181,12 @@ func (t *TieredStore) Put(ctx context.Context, key string, r io.Reader, size int
 	return nil
 }
 
-// Replace overwrites in the backing store and drops the fast copy.
+// Replace overwrites in the backing store and drops the fast copy, also on
+// failure as the write may have committed.
 func (t *TieredStore) Replace(ctx context.Context, key string, r io.Reader, size int64) error {
-	if err := t.backing.Replace(ctx, key, r, size); err != nil {
-		return err
-	}
+	err := t.backing.Replace(ctx, key, r, size)
 	t.invalidate(key)
-	return nil
+	return err
 }
 
 // invalidate drops the fast copy of key. Fills of older content are cancelled

@@ -184,3 +184,23 @@ func TestCleanTempLeavesPublishedFiles(t *testing.T) {
 		t.Fatal("published file removed")
 	}
 }
+
+func TestDiskWriteCountedWhenDirSyncFailsAfterPublish(t *testing.T) {
+	old := syncDirFn
+	syncDirFn = func(string) error { return fmt.Errorf("sync failed") }
+	defer func() { syncDirFn = old }()
+
+	d := internalDisk(t, t.TempDir())
+	var counted int64
+	fn := func(n int64) { counted += n }
+	d.onWrite.Store(&fn)
+	if err := d.Put(context.Background(), "abcdef", strings.NewReader("data"), 4); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if counted != 4 {
+		t.Fatalf("counted %d, want 4", counted)
+	}
+	if got := internalRead(t, d, "abcdef"); got != "data" {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -45,7 +45,8 @@ HTTP/1.1 API, which is what sbt 2's remote cache client speaks:
   `413` at once; a chunked body is cut off at the limit with `413` and the
   connection closed. A body that sends nothing for `BAZEL_UPLOAD_IDLE_TIMEOUT`
   or takes longer than `BAZEL_UPLOAD_MAX_DURATION` answers `408`; the idle
-  deadline restarts with every read. A malformed or
+  deadline restarts with every read. Downloads use the same idle timeout: a
+  reader that accepts no data for that long is disconnected. A malformed or
   truncated body answers `400`, a server-side storage failure `500`. The spool
   directory is emptied at startup.
 - A read-only role's PUT answers `403`. sbt then stops writing for the rest
@@ -206,8 +207,8 @@ Both produce bcrypt hashes that this server accepts.
 | `BAZEL_MAX_BLOB_BYTES` | `536870912` | Largest `/cas` upload                                |
 | `BAZEL_MAX_ACTION_RESULT_BYTES` | `4194304` | Largest `/ac` upload                        |
 | `BAZEL_MAX_SPOOL_BYTES` | `1073741824` | Cap on bytes staged by concurrent uploads, in total |
-| `BAZEL_MAX_SPOOL_BYTES_PER_USER` | half of the total | Cap per credential; at least the largest of the three upload limits, at most the total |
-| `BAZEL_UPLOAD_IDLE_TIMEOUT` | `30s`  | Upload read deadline, renewed on every read          |
+| `BAZEL_MAX_SPOOL_BYTES_PER_USER` | half of the total | Cap per credential, so CI agents sharing one login share one cap; at least the largest of the three upload limits, at most the total |
+| `BAZEL_UPLOAD_IDLE_TIMEOUT` | `30s`  | Upload read and download write deadline, renewed on every read or write |
 | `BAZEL_UPLOAD_MAX_DURATION` | `10m`  | Longest an upload body may take in total             |
 | `S3_USE_PATH_STYLE`  | `false`       | `true` for S3-compatible endpoints needing path-style addressing (set the endpoint with `AWS_ENDPOINT_URL_S3`) |
 
@@ -232,8 +233,9 @@ front of each level's backend (typically S3). Off by default.
   no capacity, or a fill already running, the object is served from the backend
   without being kept.
 - Writes succeed only after the backend has the object. The Bazel routes then
-  refresh the disk straight away; Nx uploads drop any stale copy and fill on
-  first read.
+  refresh the disk straight away, as do Nx uploads, which are staged and so
+  can be rewound. A failed backend write drops the disk copy too, since it
+  may have committed before failing.
 - A background janitor deletes the least recently read files once files plus
   reservations exceed the cap, or a fill was refused for lack of room, down to
   90% of the cap. Objects over a tenth of the cap are not kept. Entries can be
@@ -388,7 +390,9 @@ Chart values worth knowing:
   `bazel.maxSpoolBytes`, `bazel.maxSpoolBytesPerUser`, `bazel.uploadIdleTimeout`,
   `bazel.uploadMaxDuration` and `nx.maxArtifactBytes` map to the variables
   above; zero or empty keeps the server default. `bazel.spool.sizeLimit` is the
-  spool volume and must exceed `bazel.maxSpoolBytes`.
+  spool volume and must exceed `bazel.maxSpoolBytes`. Spool caps apply per
+  credential, so raise `bazel.maxSpoolBytesPerUser`, `bazel.maxSpoolBytes` and
+  `bazel.spool.sizeLimit` together when many CI agents share one login.
 
 Enable Prometheus scraping (requires the Prometheus Operator CRDs):
 

@@ -135,8 +135,34 @@ func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, acc *cache.Acc
 		w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
 	}
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, res.Body); err != nil {
+	if err := copyWithIdleDeadline(w, res.Body, s.limits.Upload.IdleTimeout); err != nil {
 		s.log.Warn("write response failed", "key", key, "err", err)
+	}
+}
+
+// copyWithIdleDeadline cuts a reader that accepts no data for idle, while a
+// slow but progressing download continues; there is no overall write timeout.
+func copyWithIdleDeadline(w http.ResponseWriter, src io.Reader, idle time.Duration) error {
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(time.Now().Add(idle)); err != nil {
+		_, err := io.Copy(w, src)
+		return err
+	}
+	buf := make([]byte, 32<<10)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			_ = rc.SetWriteDeadline(time.Now().Add(idle))
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if rerr == io.EOF {
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
 	}
 }
 

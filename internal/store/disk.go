@@ -206,14 +206,15 @@ func (s *DiskStore) write(hash string, r io.Reader, size int64, replace bool) er
 	if err != nil {
 		return err
 	}
-	if err := syncDir(dir); err != nil {
-		return err
-	}
+	// The entry is published; a failed directory sync only weakens durability.
+	_ = syncDirFn(dir)
 	if fn := s.onWrite.Load(); fn != nil {
 		(*fn)(written - replaced)
 	}
 	return nil
 }
+
+var syncDirFn = syncDir
 
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
