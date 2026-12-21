@@ -140,16 +140,20 @@ func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, acc *cache.Acc
 	}
 }
 
-// copyWithIdleDeadline cuts a reader that accepts no data for idle, while a
-// slow but progressing download continues; there is no overall write timeout.
+// copyWithIdleDeadline cuts a client that accepts no data for idle, while a
+// slow but progressing download continues. The write deadline only runs while
+// writing or flushing to the client, never while waiting on src: an expired
+// deadline cannot be extended on HTTP/2, and would cut a slow source.
 func copyWithIdleDeadline(w http.ResponseWriter, src io.Reader, idle time.Duration) error {
 	rc := http.NewResponseController(w)
 	if err := rc.SetWriteDeadline(time.Now().Add(idle)); err != nil {
 		_, err := io.Copy(w, src)
 		return err
 	}
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 	buf := make([]byte, 32<<10)
 	for {
+		_ = rc.SetWriteDeadline(time.Time{})
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			_ = rc.SetWriteDeadline(time.Now().Add(idle))
@@ -158,7 +162,8 @@ func copyWithIdleDeadline(w http.ResponseWriter, src io.Reader, idle time.Durati
 			}
 		}
 		if rerr == io.EOF {
-			return nil
+			_ = rc.SetWriteDeadline(time.Now().Add(idle))
+			return rc.Flush()
 		}
 		if rerr != nil {
 			return rerr

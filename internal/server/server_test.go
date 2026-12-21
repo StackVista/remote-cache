@@ -31,6 +31,7 @@ func mustHash(t *testing.T, pw string) []byte {
 
 type testEnv struct {
 	srv     *httptest.Server
+	client  *http.Client
 	secrets map[string]string
 	root    string
 }
@@ -77,14 +78,21 @@ func newTestEnvWith(t *testing.T, mk func(root string) (store.Store, store.Store
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	su := newSetup(t, opts)
-	srv := httptest.NewServer(server.New(c, a, m, log, su.limits, su.spool))
+	srv := httptest.NewUnstartedServer(server.New(c, a, m, log, su.limits, su.spool))
+	if su.h2 {
+		srv.EnableHTTP2 = true
+		srv.StartTLS()
+	} else {
+		srv.Start()
+	}
 	t.Cleanup(srv.Close)
-	return &testEnv{srv: srv, secrets: secrets, root: root}
+	return &testEnv{srv: srv, client: srv.Client(), secrets: secrets, root: root}
 }
 
 type setup struct {
 	limits server.Limits
 	spool  string
+	h2     bool
 }
 
 type setupOpt func(*setup)
@@ -117,6 +125,8 @@ func idleTimeout(d time.Duration) setupOpt {
 func maxDuration(d time.Duration) setupOpt {
 	return func(s *setup) { s.limits.Upload.MaxDuration = d }
 }
+
+func http2() setupOpt { return func(s *setup) { s.h2 = true } }
 
 func spoolDir(dir string) setupOpt { return func(s *setup) { s.spool = dir } }
 

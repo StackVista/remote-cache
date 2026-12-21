@@ -46,7 +46,8 @@ HTTP/1.1 API, which is what sbt 2's remote cache client speaks:
   connection closed. A body that sends nothing for `BAZEL_UPLOAD_IDLE_TIMEOUT`
   or takes longer than `BAZEL_UPLOAD_MAX_DURATION` answers `408`; the idle
   deadline restarts with every read. Downloads use the same idle timeout: a
-  reader that accepts no data for that long is disconnected. A malformed or
+  client that makes no progress reading for that long is disconnected; time
+  spent waiting on storage does not count. A malformed or
   truncated body answers `400`, a server-side storage failure `500`. The spool
   directory is emptied at startup.
 - A read-only role's PUT answers `403`. sbt then stops writing for the rest
