@@ -1,6 +1,6 @@
-ARG BASE_IMAGE=registry.suse.com/bci/bci-micro:15.7@sha256:8415009d94ac3f2e919c941e57d086cb710a93cbfac3a42a647b546c74fc9a05
+ARG BASE_IMAGE=registry.suse.com/bci/bci-micro:15.7@sha256:c60cf022e275c1a40ed6c48bff091a939b32a9417f971ee1b109aa59bd20ae74
 
-FROM registry.suse.com/bci/golang:1.26.11@sha256:cb121a8ecf69f958a880836a5a163a91db3afb5c8c42976b8aa69bbefc5b5108 AS build
+FROM registry.suse.com/bci/golang:1.27.5@sha256:ad10fed5242e70ffca7ef344dd57ac075634522ad729c1acb726c5a20bcff759 AS build
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./

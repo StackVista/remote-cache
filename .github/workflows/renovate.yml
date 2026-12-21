@@ -11,7 +11,7 @@ permissions:
 jobs:
   renovate:
     if: github.ref == 'refs/heads/main'
-    uses: StackVista/renovate-config/.github/workflows/renovate.yml@d0c369893bc063c4f07752c785954cbc374771c8 # v1.3.0
+    uses: StackVista/renovate-config/.github/workflows/renovate.yml@36be87e16c69d63cd3d1b9339ab85d198afe3524 # v1.6.0
     with:
       allowed_commands: >-
         ["^bash scripts/ci/update-tool-checksums\\.sh$"]
