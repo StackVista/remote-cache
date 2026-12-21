@@ -34,10 +34,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "remote-cache.usersSecretName" -}}
+{{- if and .Values.users.existingSecret .Values.users.inline -}}
+{{- fail "users.existingSecret and users.inline are mutually exclusive; set exactly one" -}}
+{{- end -}}
 {{- if .Values.users.existingSecret -}}
 {{- .Values.users.existingSecret -}}
-{{- else -}}
+{{- else if .Values.users.inline -}}
 {{- printf "%s-users" (include "remote-cache.fullname" .) -}}
+{{- else -}}
+{{- fail "one of users.existingSecret or users.inline must be set" -}}
 {{- end -}}
 {{- end -}}
 
@@ -75,10 +80,18 @@ spec:
     runAsUser: 65532
     runAsGroup: 65532
     fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: remote-cache
       image: "{{ .Values.image.repository }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ else }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ end }}"
       imagePullPolicy: {{ .Values.image.pullPolicy }}
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
       ports:
         - name: http
           containerPort: 3000
