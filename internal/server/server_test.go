@@ -98,11 +98,16 @@ func newSetup(t *testing.T, opts []setupOpt) setup {
 }
 
 func bodyLimits(blob, ac int64) setupOpt {
-	return func(s *setup) { s.limits.MaxBlobBytes, s.limits.MaxActionResultBytes = blob, ac }
+	return func(s *setup) {
+		s.limits.MaxBlobBytes, s.limits.MaxActionResultBytes, s.limits.MaxNxBytes = blob, ac, blob
+	}
 }
 
 func spoolBytes(total, perUser int64) setupOpt {
-	return func(s *setup) { s.limits.Upload.MaxSpoolBytes, s.limits.Upload.MaxSpoolBytesPerUser = total, perUser }
+	return func(s *setup) {
+		s.limits.Upload.MaxSpoolBytes, s.limits.Upload.MaxSpoolBytesPerUser = total, perUser
+		s.limits.MaxNxBytes = min(s.limits.MaxNxBytes, perUser)
+	}
 }
 
 func idleTimeout(d time.Duration) setupOpt {

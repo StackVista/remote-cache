@@ -28,6 +28,7 @@ var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Limits bound Bazel request bodies and the uploads staging them.
 type Limits struct {
+	MaxNxBytes           int64
 	MaxBlobBytes         int64
 	MaxActionResultBytes int64
 	Upload               upload.Limits
@@ -36,6 +37,7 @@ type Limits struct {
 func DefaultLimits() Limits {
 	const spool = 1 << 30
 	return Limits{
+		MaxNxBytes:           512 << 20,
 		MaxBlobBytes:         512 << 20,
 		MaxActionResultBytes: 4 << 20,
 		Upload: upload.Limits{
@@ -51,11 +53,11 @@ func DefaultLimits() Limits {
 // positive and max(MaxBlobBytes, MaxActionResultBytes) <= MaxSpoolBytesPerUser <= MaxSpoolBytes.
 func (l Limits) Validate() error {
 	u := l.Upload
-	if l.MaxBlobBytes <= 0 || l.MaxActionResultBytes <= 0 || u.MaxSpoolBytes <= 0 || u.MaxSpoolBytesPerUser <= 0 || u.IdleTimeout <= 0 || u.MaxDuration <= 0 {
+	if l.MaxNxBytes <= 0 || l.MaxBlobBytes <= 0 || l.MaxActionResultBytes <= 0 || u.MaxSpoolBytes <= 0 || u.MaxSpoolBytesPerUser <= 0 || u.IdleTimeout <= 0 || u.MaxDuration <= 0 {
 		return fmt.Errorf("every limit must be positive: %+v", l)
 	}
-	if largest := max(l.MaxBlobBytes, l.MaxActionResultBytes); u.MaxSpoolBytesPerUser < largest || u.MaxSpoolBytes < u.MaxSpoolBytesPerUser {
-		return fmt.Errorf("spool limits must satisfy max(blob, action result) <= per user <= total, got %d <= %d <= %d", largest, u.MaxSpoolBytesPerUser, u.MaxSpoolBytes)
+	if largest := max(l.MaxNxBytes, l.MaxBlobBytes, l.MaxActionResultBytes); u.MaxSpoolBytesPerUser < largest || u.MaxSpoolBytes < u.MaxSpoolBytesPerUser {
+		return fmt.Errorf("spool limits must satisfy max(nx, blob, action result) <= per user <= total, got %d <= %d <= %d", largest, u.MaxSpoolBytesPerUser, u.MaxSpoolBytes)
 	}
 	return nil
 }
@@ -129,17 +131,8 @@ func (s *Server) bazelPut(kind bazelKind) http.Handler {
 			return
 		}
 
-		staged, rj := s.stager.Stage(w, r, user.Username, limit)
-		if rj != nil {
-			acc.Refuse(user.Role, rj.Outcome)
-			if rj.Err != nil {
-				lvl := slog.LevelWarn
-				if rj.Status >= 500 {
-					lvl = slog.LevelError
-				}
-				s.log.Log(r.Context(), lvl, "bazel upload failed", "key", key, "user", user.Username, "err", rj.Err)
-			}
-			rj.Respond(w)
+		staged, ok := s.stage(w, r, acc, user, key, limit)
+		if !ok {
 			return
 		}
 		defer staged.Close()
@@ -159,6 +152,24 @@ func (s *Server) bazelPut(kind bazelKind) http.Handler {
 		}
 		s.respondWrite(w, user, key, o, err, http.StatusOK)
 	})
+}
+
+// stage receives the body; on rejection it answers and returns false.
+func (s *Server) stage(w http.ResponseWriter, r *http.Request, acc *cache.Access, user *auth.User, key string, limit int64) (*upload.Staged, bool) {
+	staged, rj := s.stager.Stage(w, r, user.Username, limit)
+	if rj == nil {
+		return staged, true
+	}
+	acc.Refuse(user.Role, rj.Outcome)
+	if rj.Err != nil {
+		lvl := slog.LevelWarn
+		if rj.Status >= 500 {
+			lvl = slog.LevelError
+		}
+		s.log.Log(r.Context(), lvl, "upload failed", "key", key, "user", user.Username, "err", rj.Err)
+	}
+	rj.Respond(w)
+	return nil, false
 }
 
 const digestMismatch cache.Outcome = "digest_mismatch"

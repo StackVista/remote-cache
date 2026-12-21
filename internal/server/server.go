@@ -79,8 +79,9 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			role = string(u.Role)
 			user = u.Username
 		}
-		s.metrics.Requests.WithLabelValues(r.Method, strconv.Itoa(rec.status), role).Inc()
-		s.metrics.RequestDuration.WithLabelValues(r.Method).Observe(dur.Seconds())
+		method := metricMethod(r.Method)
+		s.metrics.Requests.WithLabelValues(method, strconv.Itoa(rec.status), role).Inc()
+		s.metrics.RequestDuration.WithLabelValues(method).Observe(dur.Seconds())
 
 		s.log.Info("request",
 			"method", r.Method,
@@ -92,6 +93,16 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			"duration", dur,
 		)
 	})
+}
+
+// metricMethod keeps the method label to the routed methods so arbitrary
+// client input cannot create series.
+func metricMethod(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPut:
+		return m
+	}
+	return "other"
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +209,17 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := auth.UserFromContext(r.Context())
-	o, err := s.nx.Put(user.Role, key, r.Body, r.ContentLength)
+	if !user.Role.CanWrite() {
+		s.stager.Drain(w, r, s.limits.MaxNxBytes)
+		s.nx.Refuse(user.Role, cache.Forbidden)
+		http.Error(w, "role is read-only", http.StatusForbidden)
+		return
+	}
+	staged, ok := s.stage(w, r, s.nx, user, key, s.limits.MaxNxBytes)
+	if !ok {
+		return
+	}
+	defer staged.Close()
+	o, err := s.nx.Put(user.Role, key, staged.File, staged.Size)
 	s.respondWrite(w, user, key, o, err, http.StatusConflict)
 }

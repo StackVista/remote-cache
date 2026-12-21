@@ -61,23 +61,34 @@ func main() {
 		Addr:              cfg.ListenAddr,
 		Handler:           server.New(c, auth.New(users), metrics.New(), log, cfg.Limits, spoolDir),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	log.Info("starting remote-cache", "addr", cfg.ListenAddr, "backend", cfg.Storage.Backend)
 
+	if err := serve(ctx, srv, 25*time.Second, log); err != nil {
+		fail("listen", "err", err)
+	}
+}
+
+// serve runs srv until ctx ends, then waits up to grace for in-flight requests.
+func serve(ctx context.Context, srv *http.Server, grace time.Duration, log *slog.Logger) error {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
 		log.Info("shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Error("shutdown", "err", err)
 		}
 	}()
-
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fail("listen", "err", err)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
+	<-done
+	return nil
 }
 
 func buildCache(st settings.Storage, log *slog.Logger) (*cache.Cache, *store.Janitor, error) {

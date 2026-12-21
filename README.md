@@ -202,10 +202,11 @@ Both produce bcrypt hashes that this server accepts.
 | `DISK_CACHE_DIR`     | (off)         | Enables the disk tier; its root (`main/`, `pr/` subdirs) |
 | `DISK_CACHE_MAX_BYTES` | (required with `DISK_CACHE_DIR`) | Size cap of the disk tier      |
 | `SPOOL_DIR`          | `os.TempDir()`| Parent of the Bazel upload staging directory         |
+| `NX_MAX_ARTIFACT_BYTES` | `536870912` | Largest Nx `PUT /v1/cache/{hash}`; larger answers `413`. Nx uploads are staged and use the `BAZEL_UPLOAD_*` deadlines and spool caps |
 | `BAZEL_MAX_BLOB_BYTES` | `536870912` | Largest `/cas` upload                                |
 | `BAZEL_MAX_ACTION_RESULT_BYTES` | `4194304` | Largest `/ac` upload                        |
 | `BAZEL_MAX_SPOOL_BYTES` | `1073741824` | Cap on bytes staged by concurrent uploads, in total |
-| `BAZEL_MAX_SPOOL_BYTES_PER_USER` | half of the total | Cap per credential; at least the larger of the two upload limits, at most the total |
+| `BAZEL_MAX_SPOOL_BYTES_PER_USER` | half of the total | Cap per credential; at least the largest of the three upload limits, at most the total |
 | `BAZEL_UPLOAD_IDLE_TIMEOUT` | `30s`  | Upload read deadline, renewed on every read          |
 | `BAZEL_UPLOAD_MAX_DURATION` | `10m`  | Longest an upload body may take in total             |
 | `S3_USE_PATH_STYLE`  | `false`       | `true` for S3-compatible endpoints needing path-style addressing (set the endpoint with `AWS_ENDPOINT_URL_S3`) |
