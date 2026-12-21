@@ -182,6 +182,10 @@ func (s *DiskStore) write(hash string, r io.Reader, size int64, replace bool) er
 		tmp.Close()
 		return fmt.Errorf("short write: got %d bytes, expected %d", written, size)
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -201,10 +205,22 @@ func (s *DiskStore) write(hash string, r io.Reader, size int64, replace bool) er
 	if err != nil {
 		return err
 	}
+	if err := syncDir(dir); err != nil {
+		return err
+	}
 	if fn := s.onWrite.Load(); fn != nil {
 		(*fn)(written - replaced)
 	}
 	return nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // CleanTemp deletes every staging file under the store. Call it at startup,

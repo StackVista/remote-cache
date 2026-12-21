@@ -153,3 +153,22 @@ func TestJanitorConcurrentReadsWritesAndEviction(t *testing.T) {
 		t.Fatalf("disk usage %d over cap %d after eviction", total, cap)
 	}
 }
+
+func TestJanitorDoesNotCountReservationsTwice(t *testing.T) {
+	root := t.TempDir()
+	s, _ := store.NewDiskStore(root, store.WithAccessTracking())
+	for i := range 5 {
+		putAged(t, s, root, fmt.Sprintf("cas/f%03d", i), 100, time.Duration(5-i)*time.Hour)
+	}
+	j := store.NewJanitor(1000, nil, s)
+	j.Sweep()
+	if _, ok := j.Reserve(400); !ok {
+		t.Fatal("reserve 400 refused")
+	}
+	if _, ok := j.Reserve(200); ok {
+		t.Fatal("reserve 200 should not fit yet")
+	}
+	if removed := j.Sweep(); removed != 100 {
+		t.Fatalf("removed %d bytes, want 100", removed)
+	}
+}

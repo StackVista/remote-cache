@@ -290,8 +290,8 @@ func TestJanitorCountsReservedBytes(t *testing.T) {
 	if _, ok := j.Reserve(100); ok {
 		t.Fatal("reservations must count against the cap")
 	}
-	if removed := j.Sweep(); removed != 300 {
-		t.Fatalf("removed %d, want 300: files must make room for the reserved and the refused bytes", removed)
+	if removed := j.Sweep(); removed != 100 {
+		t.Fatalf("removed %d, want 100: just enough room for the reserved and the refused bytes", removed)
 	}
 	if r, ok := j.Reserve(100); !ok {
 		t.Fatal("a refused reservation must fit after the sweep")

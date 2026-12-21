@@ -162,3 +162,41 @@ func TestPrepareDirRemovesLeftovers(t *testing.T) {
 		t.Fatalf("leftover spool file survived startup: %v", err)
 	}
 }
+
+func TestSpoolBudgetHeldUntilStagedClosed(t *testing.T) {
+	s := upload.NewStager(t.TempDir(), limits)
+	body := strings.Repeat("x", 40)
+	var held []*upload.Staged
+	var rejected int
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, rj := s.Stage(httptest.NewRecorder(), put(strings.NewReader(body), 40), "u"+string(rune('a'+i)), 40)
+			mu.Lock()
+			defer mu.Unlock()
+			if rj != nil {
+				rejected++
+				return
+			}
+			held = append(held, st)
+		}()
+	}
+	wg.Wait()
+	if len(held) != 2 || rejected != 6 {
+		t.Fatalf("staged %d, rejected %d; want 2 and 6 for a budget of 100", len(held), rejected)
+	}
+	held[0].Close()
+	held[0].Close()
+	st, rj := s.Stage(httptest.NewRecorder(), put(strings.NewReader(body), 40), "z", 40)
+	if rj != nil {
+		t.Fatalf("budget not returned by Close: %+v", rj)
+	}
+	if _, rj := s.Stage(httptest.NewRecorder(), put(strings.NewReader(body), 40), "y", 40); rj == nil {
+		t.Fatal("double Close released the reservation twice")
+	}
+	st.Close()
+	held[1].Close()
+}

@@ -140,3 +140,22 @@ func TestDiskStoreRejectsTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskWriteSyncsAndPublishes(t *testing.T) {
+	s, _ := store.NewDiskStore(t.TempDir())
+	for _, replace := range []bool{false, true} {
+		put := s.Put
+		if replace {
+			put = s.Replace
+		}
+		if err := put("cas/aabb", strings.NewReader("data"), 4); err != nil && !(replace == false && errors.Is(err, store.ErrAlreadyExists)) {
+			t.Fatal(err)
+		}
+	}
+	if ok, _ := s.Has("cas/aabb"); !ok {
+		t.Fatal("not published")
+	}
+	if err := s.Put("cas/ccdd", strings.NewReader("ab"), 4); err == nil {
+		t.Fatal("short write accepted")
+	}
+}
