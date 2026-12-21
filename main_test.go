@@ -30,7 +30,7 @@ func TestDiskBackendCapEvictsLeastRecentlyRead(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), 400)
 	keys := []string{"bazel/blob/a", "bazel/blob/b", "bazel/blob/c"}
 	put := func(k string) error {
-		_, err := c.Put(auth.RoleCIMain, k, bytes.NewReader(payload), int64(len(payload)))
+		_, err := c.Put(context.Background(), auth.RoleCIMain, k, bytes.NewReader(payload), int64(len(payload)))
 		return err
 	}
 	for _, k := range keys[:2] {
@@ -44,7 +44,7 @@ func TestDiskBackendCapEvictsLeastRecentlyRead(t *testing.T) {
 
 	var present int
 	for _, k := range keys {
-		if res, err := c.Has(auth.RoleCIMain, k); err != nil {
+		if res, err := c.Has(context.Background(), auth.RoleCIMain, k); err != nil {
 			t.Fatal(err)
 		} else if res.Found {
 			present++
@@ -63,7 +63,7 @@ func TestDiskBackendWithoutCapKeepsEverything(t *testing.T) {
 	if janitor != nil {
 		t.Fatal("no cap, no janitor")
 	}
-	if _, err := c.Put(auth.RoleCIMain, cache.BazelKey(cache.BazelBlob, "a"), strings.NewReader("hi"), 2); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIMain, cache.BazelKey(cache.BazelBlob, "a"), strings.NewReader("hi"), 2); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -76,7 +76,7 @@ func TestDiskBackendWithTier(t *testing.T) {
 	if janitor == nil {
 		t.Fatal("a disk tier has a janitor")
 	}
-	if _, err := c.Put(auth.RoleCIMain, cache.BazelKey(cache.BazelBlob, "a"), strings.NewReader("hi"), 2); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIMain, cache.BazelKey(cache.BazelBlob, "a"), strings.NewReader("hi"), 2); err != nil {
 		t.Fatal(err)
 	}
 }

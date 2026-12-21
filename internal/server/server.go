@@ -3,6 +3,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -113,13 +115,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // serveGet answers a GET from acc; key is only used for logging.
 func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, acc *cache.Access, key string) {
 	user, _ := auth.UserFromContext(r.Context())
-	res, o, err := acc.Get(user.Role, key)
+	res, o, err := acc.Get(r.Context(), user.Role, key)
 	switch o {
 	case cache.Miss:
 		http.Error(w, "not found", http.StatusNotFound)
 		return
+	case cache.Busy:
+		s.logFailure("cache get unavailable", key, user, err)
+		http.Error(w, "backend busy, retry later", http.StatusServiceUnavailable)
+		return
 	case cache.Failed:
-		s.log.Error("cache get failed", "key", key, "user", user.Username, "err", err)
+		s.logFailure("cache get failed", key, user, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -136,15 +142,27 @@ func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, acc *cache.Acc
 
 func (s *Server) serveHead(w http.ResponseWriter, r *http.Request, acc *cache.Access, key string) {
 	user, _ := auth.UserFromContext(r.Context())
-	switch o, err := acc.Has(user.Role, key); o {
+	switch o, err := acc.Has(r.Context(), user.Role, key); o {
 	case cache.Hit:
 		w.WriteHeader(http.StatusOK)
 	case cache.Miss:
 		http.Error(w, "not found", http.StatusNotFound)
+	case cache.Busy:
+		s.logFailure("cache has unavailable", key, user, err)
+		http.Error(w, "backend busy, retry later", http.StatusServiceUnavailable)
 	default:
-		s.log.Error("cache has failed", "key", key, "user", user.Username, "err", err)
+		s.logFailure("cache has failed", key, user, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}
+}
+
+// logFailure logs a store error; a client that went away is not a server error.
+func (s *Server) logFailure(msg, key string, user *auth.User, err error) {
+	lvl := slog.LevelError
+	if errors.Is(err, context.Canceled) {
+		lvl = slog.LevelDebug
+	}
+	s.log.Log(context.Background(), lvl, msg, "key", key, "user", user.Username, "err", err)
 }
 
 // fullStatus answers a write that does not fit under the size cap. sbt treats
@@ -156,7 +174,7 @@ const fullStatus = http.StatusForbidden
 // to an entry that is already there.
 func (s *Server) respondWrite(w http.ResponseWriter, user *auth.User, key string, o cache.Outcome, err error, existsStatus int) {
 	if err != nil {
-		s.log.Error("cache write failed", "key", key, "user", user.Username, "err", err)
+		s.logFailure("cache write failed", key, user, err)
 	}
 	switch o {
 	case cache.Stored:
@@ -220,6 +238,6 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer staged.Close()
-	o, err := s.nx.Put(user.Role, key, staged.File, staged.Size)
+	o, err := s.nx.Put(r.Context(), user.Role, key, staged.File, staged.Size)
 	s.respondWrite(w, user, key, o, err, http.StatusConflict)
 }

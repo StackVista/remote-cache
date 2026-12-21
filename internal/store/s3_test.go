@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -15,13 +16,13 @@ func TestS3PutIsConditionalReplaceIsNot(t *testing.T) {
 	fake, client := s3fake.Start(t)
 	s := store.NewS3Store(client, "bucket", "main/")
 
-	if err := s.Put("nx/k", strings.NewReader("one"), 3); err != nil {
+	if err := s.Put(context.Background(), "nx/k", strings.NewReader("one"), 3); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := s.Put("nx/k", strings.NewReader("two"), 3); !errors.Is(err, store.ErrAlreadyExists) {
+	if err := s.Put(context.Background(), "nx/k", strings.NewReader("two"), 3); !errors.Is(err, store.ErrAlreadyExists) {
 		t.Fatalf("second put: got %v, want ErrAlreadyExists", err)
 	}
-	if err := s.Replace("nx/k", strings.NewReader("three"), 5); err != nil {
+	if err := s.Replace(context.Background(), "nx/k", strings.NewReader("three"), 5); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 
@@ -44,20 +45,20 @@ func TestS3GetHasMissingAndRoundTrip(t *testing.T) {
 	_, client := s3fake.Start(t)
 	s := store.NewS3Store(client, "bucket", "pr")
 
-	if _, _, err := s.Get("bazel/blob/aa"); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := s.Get(context.Background(), "bazel/blob/aa"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("get missing: %v", err)
 	}
-	if ok, err := s.Has("bazel/blob/aa"); ok || err != nil {
+	if ok, err := s.Has(context.Background(), "bazel/blob/aa"); ok || err != nil {
 		t.Fatalf("has missing: %v %v", ok, err)
 	}
 	data := bytes.Repeat([]byte("s3"), 5000)
-	if err := s.Put("bazel/blob/aa", io.MultiReader(bytes.NewReader(data)), int64(len(data))); err != nil {
+	if err := s.Put(context.Background(), "bazel/blob/aa", io.MultiReader(bytes.NewReader(data)), int64(len(data))); err != nil {
 		t.Fatalf("put streamed body: %v", err)
 	}
-	if ok, _ := s.Has("bazel/blob/aa"); !ok {
+	if ok, _ := s.Has(context.Background(), "bazel/blob/aa"); !ok {
 		t.Fatal("has after put")
 	}
-	rc, size, err := s.Get("bazel/blob/aa")
+	rc, size, err := s.Get(context.Background(), "bazel/blob/aa")
 	if err != nil || size != int64(len(data)) {
 		t.Fatalf("get: %v size %d", err, size)
 	}
@@ -71,7 +72,7 @@ func TestS3ConditionalConflictIsRetried(t *testing.T) {
 	fake, client := s3fake.Start(t)
 	s := store.NewS3Store(client, "bucket", "main/")
 	fake.ConflictNext(2)
-	if err := s.Put("bazel/blob/k", strings.NewReader("data"), 4); err != nil {
+	if err := s.Put(context.Background(), "bazel/blob/k", strings.NewReader("data"), 4); err != nil {
 		t.Fatalf("put after two conflicts: %v", err)
 	}
 	if b, _ := fake.Object("bucket/main/bazel/blob/k"); string(b) != "data" {
@@ -86,7 +87,7 @@ func TestS3PersistentConflictIsUnavailable(t *testing.T) {
 	fake, client := s3fake.Start(t)
 	s := store.NewS3Store(client, "bucket", "main/")
 	fake.ConflictNext(10)
-	err := s.Put("bazel/blob/k", strings.NewReader("data"), 4)
+	err := s.Put(context.Background(), "bazel/blob/k", strings.NewReader("data"), 4)
 	if !errors.Is(err, store.ErrUnavailable) || errors.Is(err, store.ErrAlreadyExists) {
 		t.Fatalf("got %v, want ErrUnavailable", err)
 	}
@@ -99,7 +100,7 @@ func TestS3ConflictWithUnreplayableBodyIsUnavailable(t *testing.T) {
 	fake, client := s3fake.Start(t)
 	s := store.NewS3Store(client, "bucket", "main/")
 	fake.ConflictNext(1)
-	err := s.Put("nx/k", io.MultiReader(strings.NewReader("data")), 4)
+	err := s.Put(context.Background(), "nx/k", io.MultiReader(strings.NewReader("data")), 4)
 	if !errors.Is(err, store.ErrUnavailable) {
 		t.Fatalf("got %v, want ErrUnavailable", err)
 	}

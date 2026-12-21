@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -21,7 +22,7 @@ func internalDisk(t *testing.T, root string) *DiskStore {
 
 func internalRead(t *testing.T, s Store, key string) string {
 	t.Helper()
-	r, _, err := s.Get(key)
+	r, _, err := s.Get(context.Background(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestSweepKeepsCommitsMadeWhileScanning(t *testing.T) {
 			return
 		}
 		for n := 0; n < 8; n++ {
-			if err := tier.Put(fmt.Sprintf("nx/first%d", n), bytes.NewReader(make([]byte, 100)), 100); err != nil {
+			if err := tier.Put(context.Background(), fmt.Sprintf("nx/first%d", n), bytes.NewReader(make([]byte, 100)), 100); err != nil {
 				t.Error(err)
 			}
 		}
@@ -69,7 +70,7 @@ func TestSweepKeepsCommitsMadeWhileScanning(t *testing.T) {
 		t.Fatalf("sweep forgot 800 committed bytes: known=%d", got)
 	}
 	for n := 0; n < 8; n++ {
-		if err := tier.Put(fmt.Sprintf("nx/second%d", n), bytes.NewReader(make([]byte, 100)), 100); err != nil {
+		if err := tier.Put(context.Background(), fmt.Sprintf("nx/second%d", n), bytes.NewReader(make([]byte, 100)), 100); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,10 +85,10 @@ func TestOldFillCannotPublishAfterReupload(t *testing.T) {
 	back := internalDisk(t, filepath.Join(root, "back"))
 	tier := NewTieredStore(fast, back, WithReserver(NewJanitor(1000, nil, fast)))
 	key := "nx/aaaaaaaa"
-	if err := back.Put(key, strings.NewReader("old"), 3); err != nil {
+	if err := back.Put(context.Background(), key, strings.NewReader("old"), 3); err != nil {
 		t.Fatal(err)
 	}
-	old, _, err := tier.Get(key)
+	old, _, err := tier.Get(context.Background(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestOldFillCannotPublishAfterReupload(t *testing.T) {
 	if err := back.Remove(key); err != nil {
 		t.Fatal(err)
 	}
-	if err := tier.Put(key, io.MultiReader(strings.NewReader("new")), 3); err != nil {
+	if err := tier.Put(context.Background(), key, io.MultiReader(strings.NewReader("new")), 3); err != nil {
 		t.Fatal(err)
 	}
 	rest, _ := io.ReadAll(old)
@@ -129,11 +130,11 @@ func TestReservationsReleaseOnFillFailure(t *testing.T) {
 	back := internalDisk(t, filepath.Join(root, "back"))
 	j := NewJanitor(100, nil, fast)
 	tier := NewTieredStore(fast, back, WithReserver(j))
-	_ = back.Put("nx/key", strings.NewReader("data"), 4)
+	_ = back.Put(context.Background(), "nx/key", strings.NewReader("data"), 4)
 	_ = os.RemoveAll(fast.root)
 	_ = os.WriteFile(fast.root, []byte("file"), 0o600)
 
-	r, _, err := tier.Get("nx/key")
+	r, _, err := tier.Get(context.Background(), "nx/key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +162,7 @@ func TestStartupCleanTempRestoresCap(t *testing.T) {
 	j.Sweep()
 	tier := NewTieredStore(fast, back, WithReserver(j), WithMaxObjectBytes(100))
 	for n := 0; n < 12; n++ {
-		if err := tier.Put(fmt.Sprintf("nx/after%d", n), bytes.NewReader(make([]byte, 100)), 100); err != nil {
+		if err := tier.Put(context.Background(), fmt.Sprintf("nx/after%d", n), bytes.NewReader(make([]byte, 100)), 100); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -172,14 +173,14 @@ func TestStartupCleanTempRestoresCap(t *testing.T) {
 
 func TestCleanTempLeavesPublishedFiles(t *testing.T) {
 	d := internalDisk(t, t.TempDir())
-	_ = d.Put("nx/keep", strings.NewReader("x"), 1)
+	_ = d.Put(context.Background(), "nx/keep", strings.NewReader("x"), 1)
 	dir, _, _ := d.path("nx/zzzz")
 	_ = os.MkdirAll(dir, 0o755)
 	_ = os.WriteFile(filepath.Join(dir, ".tmp-x"), []byte("t"), 0o600)
 	if n := d.CleanTemp(); n != 1 {
 		t.Fatalf("removed %d", n)
 	}
-	if ok, _ := d.Has("nx/keep"); !ok {
+	if ok, _ := d.Has(context.Background(), "nx/keep"); !ok {
 		t.Fatal("published file removed")
 	}
 }

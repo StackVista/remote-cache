@@ -146,9 +146,9 @@ func (s *Server) bazelPut(kind bazelKind) http.Handler {
 		var o cache.Outcome
 		var err error
 		if kind == kindAC {
-			o, err = acc.Replace(user.Role, key, staged.File, staged.Size)
+			o, err = acc.Replace(r.Context(), user.Role, key, staged.File, staged.Size)
 		} else {
-			o, err = acc.Put(user.Role, key, staged.File, staged.Size)
+			o, err = acc.Put(r.Context(), user.Role, key, staged.File, staged.Size)
 		}
 		s.respondWrite(w, user, key, o, err, http.StatusOK)
 	})

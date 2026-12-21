@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -431,10 +432,10 @@ func TestBazelWithDiskTierKeepsLevelIsolation(t *testing.T) {
 		t.Fatalf("ci-main sees ci-pr write through the tier: %d", st)
 	}
 	key := cache.BazelKey(cache.BazelBlob, sum(blob))
-	if ok, _ := fastMain.Has(key); ok {
+	if ok, _ := fastMain.Has(context.Background(), key); ok {
 		t.Fatal("pr write landed in the main fast tier")
 	}
-	if ok, _ := fastPR.Has(key); !ok {
+	if ok, _ := fastPR.Has(context.Background(), key); !ok {
 		t.Fatal("seekable pr write did not fill the pr fast tier")
 	}
 	if st, got := call(t, "GET", url, basic(e, "ci-pr"), nil); st != 200 || !bytes.Equal(got, blob) {
@@ -471,7 +472,7 @@ func TestBazelWriteOverTheCapIsRefused(t *testing.T) {
 
 type fullStore struct{ store.Store }
 
-func (fullStore) Put(string, io.Reader, int64) error { return store.ErrFull }
+func (fullStore) Put(context.Context, string, io.Reader, int64) error { return store.ErrFull }
 
 func TestRefusedWriteMetricsPerProtocol(t *testing.T) {
 	e := newTestEnvWith(t, func(root string) (store.Store, store.Store) {

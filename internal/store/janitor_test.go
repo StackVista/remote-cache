@@ -16,7 +16,7 @@ import (
 
 func putAged(t *testing.T, s *store.DiskStore, root, key string, size int, age time.Duration) {
 	t.Helper()
-	if err := s.Put(key, bytes.NewReader(bytes.Repeat([]byte("x"), size)), int64(size)); err != nil {
+	if err := s.Put(context.Background(), key, bytes.NewReader(bytes.Repeat([]byte("x"), size)), int64(size)); err != nil {
 		t.Fatal(err)
 	}
 	var p string
@@ -41,7 +41,7 @@ func TestJanitorEvictsLeastRecentlyReadFirst(t *testing.T) {
 	putAged(t, a, rootA, "cas/cccc", 100, 3*time.Hour)
 	putAged(t, b, rootB, "cas/dddd", 100, 2*time.Hour)
 
-	rc, _, err := a.Get("cas/aaaa")
+	rc, _, err := a.Get(context.Background(), "cas/aaaa")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +53,12 @@ func TestJanitorEvictsLeastRecentlyReadFirst(t *testing.T) {
 		t.Fatalf("removed %d bytes, want 200 (down to 90%% of the cap: 225 -> two files)", removed)
 	}
 	for key, st := range map[string]*store.DiskStore{"cas/aaaa": a, "cas/dddd": b} {
-		if ok, _ := st.Has(key); !ok {
+		if ok, _ := st.Has(context.Background(), key); !ok {
 			t.Errorf("%s evicted but was the most recently read", key)
 		}
 	}
 	for key, st := range map[string]*store.DiskStore{"cas/bbbb": b, "cas/cccc": a} {
-		if ok, _ := st.Has(key); ok {
+		if ok, _ := st.Has(context.Background(), key); ok {
 			t.Errorf("%s survived", key)
 		}
 	}
@@ -95,7 +95,7 @@ func TestJanitorIgnoresFreshTempFilesAndRemovesStale(t *testing.T) {
 	if _, err := os.Stat(stale); err == nil {
 		t.Error("stale temp file survived")
 	}
-	if ok, _ := s.Has("kkkk"); !ok {
+	if ok, _ := s.Has(context.Background(), "kkkk"); !ok {
 		t.Error("real entry within the cap was evicted because of a temp file")
 	}
 }
@@ -117,12 +117,12 @@ func TestJanitorConcurrentReadsWritesAndEviction(t *testing.T) {
 			for i := 0; i < 60; i++ {
 				key := fmt.Sprintf("cas/%04d%04d", w, i)
 				data := bytes.Repeat([]byte{byte(i)}, 2048)
-				if err := s.Put(key, bytes.NewReader(data), int64(len(data))); err != nil {
+				if err := s.Put(context.Background(), key, bytes.NewReader(data), int64(len(data))); err != nil {
 					t.Errorf("put: %v", err)
 					return
 				}
 				for _, k := range []string{key, fmt.Sprintf("cas/%04d%04d", w, i/2)} {
-					rc, size, err := s.Get(k)
+					rc, size, err := s.Get(context.Background(), k)
 					if err != nil {
 						continue
 					}

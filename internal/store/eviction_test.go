@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 
 func putBytes(t *testing.T, s *DiskStore, key string, n int, age time.Duration) {
 	t.Helper()
-	if err := s.Put(key, bytes.NewReader(bytes.Repeat([]byte("x"), n)), int64(n)); err != nil {
+	if err := s.Put(context.Background(), key, bytes.NewReader(bytes.Repeat([]byte("x"), n)), int64(n)); err != nil {
 		t.Fatal(err)
 	}
 	_, p, _ := s.path(key)
@@ -23,7 +24,7 @@ func putBytes(t *testing.T, s *DiskStore, key string, n int, age time.Duration) 
 
 func has(t *testing.T, s *DiskStore, key string) bool {
 	t.Helper()
-	ok, err := s.Has(key)
+	ok, err := s.Has(context.Background(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,10 +91,10 @@ func TestEvictionKeepsEntryReplacedAfterScan(t *testing.T) {
 		hook func(j *Janitor, s *DiskStore, key string)
 	}{
 		{"before the rename", func(j *Janitor, s *DiskStore, key string) {
-			j.beforeEvict = func(string) { _ = s.Replace(key, bytes.NewReader([]byte("new")), 3) }
+			j.beforeEvict = func(string) { _ = s.Replace(context.Background(), key, bytes.NewReader([]byte("new")), 3) }
 		}},
 		{"after the rename", func(j *Janitor, s *DiskStore, key string) {
-			j.afterMove = func(string) { _ = s.Replace(key, bytes.NewReader([]byte("newer")), 5) }
+			j.afterMove = func(string) { _ = s.Replace(context.Background(), key, bytes.NewReader([]byte("newer")), 5) }
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +103,7 @@ func TestEvictionKeepsEntryReplacedAfterScan(t *testing.T) {
 			j := NewJanitor(50, nil, s)
 			tc.hook(j, s, "bazel/action/k")
 			j.Sweep()
-			rc, size, err := s.Get("bazel/action/k")
+			rc, size, err := s.Get(context.Background(), "bazel/action/k")
 			if err != nil {
 				t.Fatalf("the replaced entry was evicted: %v", err)
 			}
@@ -139,7 +140,7 @@ func TestReplaceCountsOnlyTheGrowth(t *testing.T) {
 	s, _ := NewDiskStore(t.TempDir())
 	j := NewJanitor(100, nil, s)
 	for i := 0; i < 30; i++ {
-		if err := s.Replace("bazel/action/k", bytes.NewReader(bytes.Repeat([]byte("x"), 60)), 60); err != nil {
+		if err := s.Replace(context.Background(), "bazel/action/k", bytes.NewReader(bytes.Repeat([]byte("x"), 60)), 60); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -161,19 +162,19 @@ func TestGuardedWritesEvictBeforeRefusing(t *testing.T) {
 	j.GuardWrites()
 	blob := func(n int) *bytes.Reader { return bytes.NewReader(bytes.Repeat([]byte("x"), n)) }
 
-	if err := main.Put("bazel/blob/a", blob(100), 100); err != nil {
+	if err := main.Put(context.Background(), "bazel/blob/a", blob(100), 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := pr.Put("bazel/blob/b", blob(100), 100); err != nil {
+	if err := pr.Put(context.Background(), "bazel/blob/b", blob(100), 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := pr.Put("bazel/blob/c", blob(100), 100); err != nil {
+	if err := pr.Put(context.Background(), "bazel/blob/c", blob(100), 100); err != nil {
 		t.Fatalf("a pr write evicts older pr entries: %v", err)
 	}
 	if has(t, pr, "bazel/blob/b") || !has(t, pr, "bazel/blob/c") || !has(t, main, "bazel/blob/a") {
 		t.Fatal("expected b evicted for c, a kept")
 	}
-	if err := pr.Put("bazel/blob/huge", blob(200), 200); !errors.Is(err, ErrFull) {
+	if err := pr.Put(context.Background(), "bazel/blob/huge", blob(200), 200); !errors.Is(err, ErrFull) {
 		t.Fatalf("pr write that does not fit next to main: got %v, want ErrFull", err)
 	}
 	if has(t, pr, "bazel/blob/huge") || !has(t, main, "bazel/blob/a") {
@@ -192,16 +193,16 @@ func TestLowPriorityWriteNeverEvictsOtherStores(t *testing.T) {
 	j.GuardWrites()
 	blob := func(n int) *bytes.Reader { return bytes.NewReader(bytes.Repeat([]byte("x"), n)) }
 	for _, k := range []string{"m1", "m2"} {
-		if err := main.Put("bazel/blob/"+k, blob(450), 450); err != nil {
+		if err := main.Put(context.Background(), "bazel/blob/"+k, blob(450), 450); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := pr.Put("bazel/blob/p1", blob(100), 100); err != nil {
+	if err := pr.Put(context.Background(), "bazel/blob/p1", blob(100), 100); err != nil {
 		t.Fatal(err)
 	}
 
 	for i := 0; i < 5; i++ {
-		err := pr.Put("bazel/blob/big", blob(300), 300)
+		err := pr.Put(context.Background(), "bazel/blob/big", blob(300), 300)
 		if !errors.Is(err, ErrFull) {
 			t.Fatalf("pr write of 300 next to 900 bytes of main: got %v", err)
 		}
@@ -209,10 +210,10 @@ func TestLowPriorityWriteNeverEvictsOtherStores(t *testing.T) {
 			t.Fatal("a refused pr write evicted main entries")
 		}
 	}
-	if err := pr.Put("bazel/blob/p2", blob(100), 100); err != nil {
+	if err := pr.Put(context.Background(), "bazel/blob/p2", blob(100), 100); err != nil {
 		t.Fatalf("a pr write that fits after evicting pr: %v", err)
 	}
-	if err := main.Put("bazel/blob/m3", blob(300), 300); err != nil {
+	if err := main.Put(context.Background(), "bazel/blob/m3", blob(300), 300); err != nil {
 		t.Fatalf("a main write evicts to fit: %v", err)
 	}
 	if got := diskBytes(root); got > 1000 {
