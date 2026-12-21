@@ -121,6 +121,10 @@ spec:
         - name: BAZEL_MAX_SPOOL_BYTES_PER_USER
           value: {{ . | int64 | quote }}
         {{- end }}
+        {{- with .Values.nx.maxArtifactBytes }}
+        - name: NX_MAX_ARTIFACT_BYTES
+          value: {{ . | int64 | quote }}
+        {{- end }}
         {{- with .Values.bazel.uploadMaxDuration }}
         - name: BAZEL_UPLOAD_MAX_DURATION
           value: {{ . | quote }}

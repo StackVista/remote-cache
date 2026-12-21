@@ -53,6 +53,9 @@ bazel:
   spool:
     sizeLimit: 2Gi
 
+nx:
+  maxArtifactBytes: 0
+
 users:
   existingSecret: ""
   existingSecretKey: users.yaml

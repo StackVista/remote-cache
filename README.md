@@ -329,8 +329,10 @@ helm install remote-cache ./deploy/helm/remote-cache \
   --set users.existingSecret=remote-cache-users
 ```
 
-The IRSA role needs `s3:GetObject`, `s3:PutObject`, `s3:HeadObject` on
-`arn:aws:s3:::<bucket>/*` (and `s3:ListBucket` is not required).
+The IRSA role needs `s3:GetObject` and `s3:PutObject` on
+`arn:aws:s3:::<bucket>/*` and `s3:ListBucket` on `arn:aws:s3:::<bucket>`.
+Without `s3:ListBucket`, S3 answers a missing key with `403` instead of `404`
+and every cache miss becomes an error.
 
 To inline users into the chart instead of managing a separate Secret:
 
@@ -379,12 +381,12 @@ Chart values worth knowing:
 - `storage.backend` is `disk` or `s3`. `storage.s3.prefix` is optional (keys
   are `<prefix>main/nx/<hash>` and `<prefix>main/bazel/...`); set
   `storage.s3.region` where no region is discoverable.
-- `users.existingSecret` and `users.inline` are mutually exclusive; inline YAML
-  is rendered into a Secret.
+- Set exactly one of `users.existingSecret` and `users.inline`; inline YAML is
+  rendered into a Secret.
 - `extraEnv` is a list of Kubernetes `EnvVar`s appended to the container.
 - `diskTier.maxBytes`, `bazel.maxBlobBytes`, `bazel.maxActionResultBytes`,
-  `bazel.maxSpoolBytes`, `bazel.maxSpoolBytesPerUser`, `bazel.uploadIdleTimeout`
-  and `bazel.uploadMaxDuration` map to the variables
+  `bazel.maxSpoolBytes`, `bazel.maxSpoolBytesPerUser`, `bazel.uploadIdleTimeout`,
+  `bazel.uploadMaxDuration` and `nx.maxArtifactBytes` map to the variables
   above; zero or empty keeps the server default. `bazel.spool.sizeLimit` is the
   spool volume and must exceed `bazel.maxSpoolBytes`.
 
