@@ -150,7 +150,6 @@ func copyWithIdleDeadline(w http.ResponseWriter, src io.Reader, idle time.Durati
 		_, err := io.Copy(w, src)
 		return err
 	}
-	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 	buf := make([]byte, 32<<10)
 	for {
 		_ = rc.SetWriteDeadline(time.Time{})

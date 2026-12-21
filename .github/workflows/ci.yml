@@ -207,7 +207,7 @@ jobs:
           fi
 
   docker-image-sign-and-push-to-quay:
-    name: Docker image Trivy secret scan, cosign sign and push to Quay
+    name: Docker image Trivy secret scan, Trivy vulnerability scan, cosign sign and push to Quay
     needs: [required-checks, release-tag-on-main]
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-26.04

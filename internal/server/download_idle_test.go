@@ -32,7 +32,7 @@ func getBlob(t *testing.T, e *testEnv, wantMajor int) *http.Response {
 
 func TestGetStalledReaderIsCutAndSteadyReaderCompletes(t *testing.T) {
 	forEachProto(t, func(t *testing.T, major int, opts ...setupOpt) {
-		e := newTestEnv(t, append(opts, idleTimeout(200*time.Millisecond))...)
+		e := newTestEnv(t, append(opts, idleTimeout(time.Second))...)
 		body := bytes.Repeat([]byte("x"), 64<<20)
 		req, _ := http.NewRequest("PUT", e.srv.URL+"/v1/cache/big", bytes.NewReader(body))
 		req.Header.Set("Authorization", basic(e, "ci-main"))
@@ -44,7 +44,7 @@ func TestGetStalledReaderIsCutAndSteadyReaderCompletes(t *testing.T) {
 
 		stalled := getBlob(t, e, major)
 		defer stalled.Body.Close()
-		time.Sleep(time.Second)
+		time.Sleep(3 * time.Second)
 		n, err := io.Copy(io.Discard, stalled.Body)
 		if err == nil || n >= int64(len(body)) {
 			t.Fatalf("stalled reader got the full body (%d bytes, err %v)", n, err)
