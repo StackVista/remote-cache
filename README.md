@@ -45,7 +45,9 @@ HTTP/1.1 API, which is what sbt 2's remote cache client speaks:
   `413` at once; a chunked body is cut off at the limit with `413` and the
   connection closed. A body that sends nothing for `BAZEL_UPLOAD_IDLE_TIMEOUT`
   or takes longer than `BAZEL_UPLOAD_MAX_DURATION` answers `408`; the idle
-  deadline restarts with every read. A malformed or
+  deadline restarts with every read. Downloads use the same idle timeout: a
+  client that makes no progress reading for that long is disconnected; time
+  spent waiting on storage does not count. A malformed or
   truncated body answers `400`, a server-side storage failure `500`. The spool
   directory is emptied at startup.
 - A read-only role's PUT answers `403`. sbt then stops writing for the rest
@@ -202,11 +204,12 @@ Both produce bcrypt hashes that this server accepts.
 | `DISK_CACHE_DIR`     | (off)         | Enables the disk tier; its root (`main/`, `pr/` subdirs) |
 | `DISK_CACHE_MAX_BYTES` | (required with `DISK_CACHE_DIR`) | Size cap of the disk tier      |
 | `SPOOL_DIR`          | `os.TempDir()`| Parent of the Bazel upload staging directory         |
+| `NX_MAX_ARTIFACT_BYTES` | `536870912` | Largest Nx `PUT /v1/cache/{hash}`; larger answers `413`. Nx uploads are staged and use the `BAZEL_UPLOAD_*` deadlines and spool caps |
 | `BAZEL_MAX_BLOB_BYTES` | `536870912` | Largest `/cas` upload                                |
 | `BAZEL_MAX_ACTION_RESULT_BYTES` | `4194304` | Largest `/ac` upload                        |
 | `BAZEL_MAX_SPOOL_BYTES` | `1073741824` | Cap on bytes staged by concurrent uploads, in total |
-| `BAZEL_MAX_SPOOL_BYTES_PER_USER` | half of the total | Cap per credential; at least the larger of the two upload limits, at most the total |
-| `BAZEL_UPLOAD_IDLE_TIMEOUT` | `30s`  | Upload read deadline, renewed on every read          |
+| `BAZEL_MAX_SPOOL_BYTES_PER_USER` | half of the total | Cap per credential, so CI agents sharing one login share one cap; at least the largest of the three upload limits, at most the total |
+| `BAZEL_UPLOAD_IDLE_TIMEOUT` | `30s`  | Upload read and download write deadline, renewed on every read or write |
 | `BAZEL_UPLOAD_MAX_DURATION` | `10m`  | Longest an upload body may take in total             |
 | `S3_USE_PATH_STYLE`  | `false`       | `true` for S3-compatible endpoints needing path-style addressing (set the endpoint with `AWS_ENDPOINT_URL_S3`) |
 
@@ -231,8 +234,9 @@ front of each level's backend (typically S3). Off by default.
   no capacity, or a fill already running, the object is served from the backend
   without being kept.
 - Writes succeed only after the backend has the object. The Bazel routes then
-  refresh the disk straight away; Nx uploads drop any stale copy and fill on
-  first read.
+  refresh the disk straight away, as do Nx uploads, which are staged and so
+  can be rewound. A failed backend write drops the disk copy too, since it
+  may have committed before failing.
 - A background janitor deletes the least recently read files once files plus
   reservations exceed the cap, or a fill was refused for lack of room, down to
   90% of the cap. Objects over a tenth of the cap are not kept. Entries can be
@@ -244,16 +248,19 @@ front of each level's backend (typically S3). Off by default.
 
 ```sh
 mise install
+scripts/ci/install-tools.sh   # checksum-pinned helm and kubeconform into .bin/
 go build -o bin/remote-cache .
 
 go build -o bin/remote-cache-hashpw ./cmd/remote-cache-hashpw
+CI_PASSWORD="$(openssl rand -hex 16)"
+DEV_PASSWORD="$(openssl rand -hex 16)"
 {
   echo "users:"
   echo "  - username: ci-main"
-  echo "    password: \"$(echo -n devpw-main | ./bin/remote-cache-hashpw)\""
+  echo "    password: \"$(echo "$CI_PASSWORD" | ./bin/remote-cache-hashpw)\""
   echo "    role: ci-main"
   echo "  - username: dev"
-  echo "    password: \"$(echo -n devpw-dev | ./bin/remote-cache-hashpw)\""
+  echo "    password: \"$(echo "$DEV_PASSWORD" | ./bin/remote-cache-hashpw)\""
   echo "    role: developer"
 } > users.dev.yaml
 
@@ -263,11 +270,11 @@ USERS_CONFIG_FILE=./users.dev.yaml ./bin/remote-cache
 Then:
 
 ```sh
-curl -X PUT -H 'Authorization: Bearer ci-main:devpw-main' --data-binary @some.tar http://localhost:3000/v1/cache/abc
-curl -H 'Authorization: Bearer dev:devpw-dev' http://localhost:3000/v1/cache/abc -o out.tar
+curl -X PUT -H "Authorization: Bearer ci-main:$CI_PASSWORD" --data-binary @some.tar http://localhost:3000/v1/cache/abc
+curl -H "Authorization: Bearer dev:$DEV_PASSWORD" http://localhost:3000/v1/cache/abc -o out.tar
 
 h=$(sha256sum some.tar | cut -d' ' -f1)
-curl -u ci-main:devpw-main -X PUT --data-binary @some.tar http://localhost:3000/cas/$h
+curl -u "ci-main:$CI_PASSWORD" -X PUT --data-binary @some.tar http://localhost:3000/cas/$h
 ```
 
 ## Tests
@@ -312,8 +319,8 @@ Nothing was deployed from it, so install fresh rather than upgrading:
 - Nx entries moved under the `nx/` key prefix. An existing bucket or cache
   directory is not read at the old keys: expect a cold Nx cache.
 
-The Helm chart lives at `deploy/helm/remote-cache/`. Minimal install on EKS with
-IRSA + S3:
+The Helm chart lives at `deploy/helm/remote-cache/` and is published to the
+internal ChartMuseum on release. Minimal install on EKS with IRSA + S3:
 
 ```sh
 kubectl create secret generic remote-cache-users \
@@ -325,8 +332,10 @@ helm install remote-cache ./deploy/helm/remote-cache \
   --set users.existingSecret=remote-cache-users
 ```
 
-The IRSA role needs `s3:GetObject`, `s3:PutObject`, `s3:HeadObject` on
-`arn:aws:s3:::<bucket>/*` (and `s3:ListBucket` is not required).
+The IRSA role needs `s3:GetObject` and `s3:PutObject` on
+`arn:aws:s3:::<bucket>/*` and `s3:ListBucket` on `arn:aws:s3:::<bucket>`.
+Without `s3:ListBucket`, S3 answers a missing key with `403` instead of `404`
+and every cache miss becomes an error.
 
 To inline users into the chart instead of managing a separate Secret:
 
@@ -375,14 +384,16 @@ Chart values worth knowing:
 - `storage.backend` is `disk` or `s3`. `storage.s3.prefix` is optional (keys
   are `<prefix>main/nx/<hash>` and `<prefix>main/bazel/...`); set
   `storage.s3.region` where no region is discoverable.
-- `users.existingSecret` and `users.inline` are mutually exclusive; inline YAML
-  is rendered into a Secret.
+- Set exactly one of `users.existingSecret` and `users.inline`; inline YAML is
+  rendered into a Secret.
 - `extraEnv` is a list of Kubernetes `EnvVar`s appended to the container.
 - `diskTier.maxBytes`, `bazel.maxBlobBytes`, `bazel.maxActionResultBytes`,
-  `bazel.maxSpoolBytes`, `bazel.maxSpoolBytesPerUser`, `bazel.uploadIdleTimeout`
-  and `bazel.uploadMaxDuration` map to the variables
+  `bazel.maxSpoolBytes`, `bazel.maxSpoolBytesPerUser`, `bazel.uploadIdleTimeout`,
+  `bazel.uploadMaxDuration` and `nx.maxArtifactBytes` map to the variables
   above; zero or empty keeps the server default. `bazel.spool.sizeLimit` is the
-  spool volume and must exceed `bazel.maxSpoolBytes`.
+  spool volume and must exceed `bazel.maxSpoolBytes`. Spool caps apply per
+  credential, so raise `bazel.maxSpoolBytesPerUser`, `bazel.maxSpoolBytes` and
+  `bazel.spool.sizeLimit` together when many CI agents share one login.
 
 Enable Prometheus scraping (requires the Prometheus Operator CRDs):
 
@@ -392,10 +403,10 @@ Enable Prometheus scraping (requires the Prometheus Operator CRDs):
 
 ## Image and release
 
-`publish-cache-server-image.yml` builds the BCI image and pushes it to
-`ghcr.io/<owner>/remote-cache` on pushes to `main`, `<major>.<minor>.<patch>`
-tags (no `v` prefix, so `0.1.0` publishes image tag `0.1.0`, the chart's default
-`appVersion`) and manual dispatch
-(`gh workflow run publish-cache-server-image.yml --ref <branch>`); the run
-summary prints the image digest. `ci.yml` runs the tests, the chart lint and the
-image smoke test.
+`ci.yml` runs on pull requests, `main` and release tags: Go tests and vet, chart
+lint and kubeconform, the BCI image build, smoke test, a blocking Trivy secret
+scan, a report-only Trivy vulnerability scan, and Zizmor. Pushing a `<major>.<minor>.<patch>` tag (no `v`
+prefix) on a commit that is on `main` then signs and pushes
+`quay.io/stackstate/remote-cache:<tag>` and publishes the chart, packaged with
+that tag as its version and appVersion, to the internal ChartMuseum. Chart
+`image.tag` defaults to the chart's `appVersion`.

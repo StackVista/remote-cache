@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -26,7 +27,7 @@ func disk(t *testing.T, root string, opts ...store.DiskOption) *store.DiskStore 
 
 func content(t *testing.T, s store.Store, key string) string {
 	t.Helper()
-	rc, _, err := s.Get(key)
+	rc, _, err := s.Get(context.Background(), key)
 	if err != nil {
 		t.Fatalf("get %s: %v", key, err)
 	}
@@ -45,16 +46,16 @@ func TestTieredHeadReflectsExpiredBacking(t *testing.T) {
 	f, b := disk(t, filepath.Join(root, "fast")), disk(t, filepath.Join(root, "backing"))
 	tier := store.NewTieredStore(f, b)
 	key := "bazel/blob/aaaaaaaa"
-	if err := tier.Put(key, bytes.NewReader([]byte("blob")), 4); err != nil {
+	if err := tier.Put(context.Background(), key, bytes.NewReader([]byte("blob")), 4); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(filepath.Join(root, "backing")); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := f.Has(key); !ok {
+	if ok, _ := f.Has(context.Background(), key); !ok {
 		t.Fatal("setup: fast copy expected")
 	}
-	if ok, err := tier.Has(key); ok || err != nil {
+	if ok, err := tier.Has(context.Background(), key); ok || err != nil {
 		t.Fatalf("HEAD answered %v (%v) although the backing store lost the blob", ok, err)
 	}
 }
@@ -64,25 +65,25 @@ func TestTieredActionKeysBypassFastTier(t *testing.T) {
 	f, b := disk(t, filepath.Join(root, "fast")), disk(t, filepath.Join(root, "backing"))
 	tier := store.NewTieredStore(f, b, store.WithCacheable(isAction))
 	key := "bazel/action/aaaaaaaa"
-	if err := tier.Put(key, bytes.NewReader([]byte("old result")), 10); err != nil {
+	if err := tier.Put(context.Background(), key, bytes.NewReader([]byte("old result")), 10); err != nil {
 		t.Fatal(err)
 	}
 	if got := content(t, tier, key); got != "old result" {
 		t.Fatal(got)
 	}
-	if ok, _ := f.Has(key); ok {
+	if ok, _ := f.Has(context.Background(), key); ok {
 		t.Fatal("action result reached the fast tier")
 	}
 	if err := os.RemoveAll(filepath.Join(root, "backing")); err != nil {
 		t.Fatal(err)
 	}
-	if err := tier.Put(key, bytes.NewReader([]byte("new result")), 10); err != nil {
+	if err := tier.Put(context.Background(), key, bytes.NewReader([]byte("new result")), 10); err != nil {
 		t.Fatal(err)
 	}
 	if got := content(t, tier, key); got != "new result" {
 		t.Fatalf("tier serves %q after the backing store was repopulated", got)
 	}
-	if err := tier.Replace(key, bytes.NewReader([]byte("third")), 5); err != nil {
+	if err := tier.Replace(context.Background(), key, bytes.NewReader([]byte("third")), 5); err != nil {
 		t.Fatal(err)
 	}
 	if got := content(t, tier, key); got != "third" {
@@ -95,16 +96,16 @@ func TestTieredRefreshesStaleFastCopyAfterBackingExpiry(t *testing.T) {
 	f, b := disk(t, filepath.Join(root, "fast")), disk(t, filepath.Join(root, "backing"))
 	tier := store.NewTieredStore(f, b)
 	key := "nx/aaaaaaaa"
-	_ = tier.Put(key, bytes.NewReader([]byte("old")), 3)
+	_ = tier.Put(context.Background(), key, bytes.NewReader([]byte("old")), 3)
 	_ = os.RemoveAll(filepath.Join(root, "backing"))
-	if err := tier.Put(key, bytes.NewReader([]byte("new")), 3); err != nil {
+	if err := tier.Put(context.Background(), key, bytes.NewReader([]byte("new")), 3); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := content(t, tier, key), content(t, b, key); got != want {
 		t.Fatalf("tier %q disagrees with backing %q", got, want)
 	}
 	_ = os.RemoveAll(filepath.Join(root, "backing"))
-	if err := tier.Put(key, io.MultiReader(strings.NewReader("newer")), 5); err != nil {
+	if err := tier.Put(context.Background(), key, io.MultiReader(strings.NewReader("newer")), 5); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := content(t, tier, key), content(t, b, key); got != want {
@@ -124,7 +125,7 @@ func TestDiskStoreCreateIfAbsentIsAtomic(t *testing.T) {
 			defer wg.Done()
 			<-start
 			body := strings.Repeat(string(rune('a'+i%26)), 4096) + string(rune('0'+i%10))
-			err := s.Put("nx/racekey", strings.NewReader(body), int64(len(body)))
+			err := s.Put(context.Background(), "nx/racekey", strings.NewReader(body), int64(len(body)))
 			switch {
 			case err == nil:
 				wins.Add(1)
@@ -143,7 +144,7 @@ func TestDiskStoreCreateIfAbsentIsAtomic(t *testing.T) {
 func TestDiskStoreReplaceIsAtomicForReaders(t *testing.T) {
 	s := disk(t, t.TempDir())
 	a, b := strings.Repeat("a", 1<<16), strings.Repeat("b", 1<<16)
-	_ = s.Put("k", strings.NewReader(a), int64(len(a)))
+	_ = s.Put(context.Background(), "k", strings.NewReader(a), int64(len(a)))
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -159,7 +160,7 @@ func TestDiskStoreReplaceIsAtomicForReaders(t *testing.T) {
 			if i%2 == 0 {
 				body = b
 			}
-			if err := s.Replace("k", strings.NewReader(body), int64(len(body))); err != nil {
+			if err := s.Replace(context.Background(), "k", strings.NewReader(body), int64(len(body))); err != nil {
 				t.Errorf("replace: %v", err)
 				return
 			}
@@ -182,11 +183,11 @@ func TestTieredSingleFlightFill(t *testing.T) {
 	fast := &countingStore{Store: fd}
 	tier := store.NewTieredStore(fast, bd)
 	data := bytes.Repeat([]byte("s"), 100000)
-	_ = bd.Put("k", bytes.NewReader(data), int64(len(data)))
+	_ = bd.Put(context.Background(), "k", bytes.NewReader(data), int64(len(data)))
 
 	var readers []io.ReadCloser
 	for i := 0; i < 8; i++ {
-		rc, _, err := tier.Get("k")
+		rc, _, err := tier.Get(context.Background(), "k")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +203,7 @@ func TestTieredSingleFlightFill(t *testing.T) {
 	if n := fast.puts.Load(); n != 1 {
 		t.Fatalf("%d concurrent fills for one key, want 1", n)
 	}
-	if ok, _ := fd.Has("k"); !ok {
+	if ok, _ := fd.Has(context.Background(), "k"); !ok {
 		t.Fatal("the single fill did not complete")
 	}
 }
@@ -215,14 +216,14 @@ func TestTieredFillsReserveCapacityAndRelease(t *testing.T) {
 	tier := store.NewTieredStore(f, b, store.WithReserver(j))
 	for _, k := range []string{"k1", "k2"} {
 		d := bytes.Repeat([]byte(k), 1000)
-		_ = b.Put(k, bytes.NewReader(d), int64(len(d)))
+		_ = b.Put(context.Background(), k, bytes.NewReader(d), int64(len(d)))
 	}
 
-	r1, _, _ := tier.Get("k1")
+	r1, _, _ := tier.Get(context.Background(), "k1")
 	if _, err := io.ReadFull(r1, make([]byte, 100)); err != nil {
 		t.Fatal(err)
 	}
-	r2, _, err := tier.Get("k2")
+	r2, _, err := tier.Get(context.Background(), "k2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,14 +232,14 @@ func TestTieredFillsReserveCapacityAndRelease(t *testing.T) {
 	if err != nil || len(got2) != 2000 {
 		t.Fatalf("a read without capacity must still be served: %v %d", err, len(got2))
 	}
-	if ok, _ := f.Has("k2"); ok {
+	if ok, _ := f.Has(context.Background(), "k2"); ok {
 		t.Fatal("fill admitted beyond the reserved capacity")
 	}
 	if _, err := io.Copy(io.Discard, r1); err != nil {
 		t.Fatal(err)
 	}
 	r1.Close()
-	if ok, _ := f.Has("k1"); !ok {
+	if ok, _ := f.Has(context.Background(), "k1"); !ok {
 		t.Fatal("first fill lost")
 	}
 
@@ -256,8 +257,8 @@ func TestTieredAbortedFillReleasesReservation(t *testing.T) {
 	j := store.NewJanitor(3000, nil, f)
 	tier := store.NewTieredStore(f, b, store.WithReserver(j))
 	d := bytes.Repeat([]byte("z"), 2000)
-	_ = b.Put("k", bytes.NewReader(d), 2000)
-	r, _, _ := tier.Get("k")
+	_ = b.Put(context.Background(), "k", bytes.NewReader(d), 2000)
+	r, _, _ := tier.Get(context.Background(), "k")
 	if _, err := io.ReadFull(r, make([]byte, 10)); err != nil {
 		t.Fatal(err)
 	}
@@ -290,8 +291,8 @@ func TestJanitorCountsReservedBytes(t *testing.T) {
 	if _, ok := j.Reserve(100); ok {
 		t.Fatal("reservations must count against the cap")
 	}
-	if removed := j.Sweep(); removed != 300 {
-		t.Fatalf("removed %d, want 300: files must make room for the reserved and the refused bytes", removed)
+	if removed := j.Sweep(); removed != 100 {
+		t.Fatalf("removed %d, want 100: just enough room for the reserved and the refused bytes", removed)
 	}
 	if r, ok := j.Reserve(100); !ok {
 		t.Fatal("a refused reservation must fit after the sweep")
@@ -330,8 +331,8 @@ func TestJanitorBoundsInflightFills(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 2048)
 	for i := 0; i < 8; i++ {
 		k := string(rune('a'+i)) + "key"
-		_ = b.Put(k, bytes.NewReader(data), 2048)
-		r, _, err := tier.Get(k)
+		_ = b.Put(context.Background(), k, bytes.NewReader(data), 2048)
+		r, _, err := tier.Get(context.Background(), k)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -202,7 +202,7 @@ func (j *Janitor) Sweep() int64 {
 		return files[a].mtime.Before(files[b].mtime)
 	})
 	target := int64(float64(j.max) * evictTarget)
-	goalFor := func(need int64) int64 { return min(target, j.max-reserved()-need) }
+	goalFor := func(need int64) int64 { return min(target, j.max-need) }
 	mainMayShrink := total+reserved() > j.max || wanted > 0
 	for _, f := range files {
 		goal := goalFor(wanted)

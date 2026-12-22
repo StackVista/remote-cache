@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -179,10 +180,10 @@ func TestACNeverEntersDiskTier(t *testing.T) {
 		t.Fatalf("stale action result: %q", got)
 	}
 	acKey := cache.BazelKey(cache.BazelAction, sum([]byte("a")))
-	if ok, _ := fastMain.Has(acKey); ok {
+	if ok, _ := fastMain.Has(context.Background(), acKey); ok {
 		t.Fatal("action result was cached on disk")
 	}
-	if ok, _ := fastMain.Has(cache.BazelKey(cache.BazelBlob, sum(blob))); !ok {
+	if ok, _ := fastMain.Has(context.Background(), cache.BazelKey(cache.BazelBlob, sum(blob))); !ok {
 		t.Fatal("blob missing from the disk tier")
 	}
 
@@ -332,7 +333,7 @@ func TestHTTPDisconnectedDownloadDoesNotPublishPartialTier(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 16<<20)
 	hash := sum(data)
 	key := cache.BazelKey(cache.BazelBlob, hash)
-	if err := b.Put(key, bytes.NewReader(data), int64(len(data))); err != nil {
+	if err := b.Put(context.Background(), key, bytes.NewReader(data), int64(len(data))); err != nil {
 		t.Fatal(err)
 	}
 	h, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
@@ -364,7 +365,7 @@ func TestHTTPDisconnectedDownloadDoesNotPublishPartialTier(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("download did not stop after disconnect")
 	}
-	if ok, _ := f.Has(key); ok {
+	if ok, _ := f.Has(context.Background(), key); ok {
 		t.Fatal("partial file published")
 	}
 	files := 0

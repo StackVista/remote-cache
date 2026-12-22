@@ -1,0 +1,19 @@
+name: Renovate
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  renovate:
+    if: github.ref == 'refs/heads/main'
+    uses: StackVista/renovate-config/.github/workflows/renovate.yml@36be87e16c69d63cd3d1b9339ab85d198afe3524 # v1.6.0
+    with:
+      allowed_commands: >-
+        ["^bash scripts/ci/update-tool-checksums\\.sh$"]
+    secrets:
+      RENOVATE_GH_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_GH_APP_PRIVATE_KEY }}

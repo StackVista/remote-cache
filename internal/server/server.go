@@ -3,6 +3,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -79,8 +81,9 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			role = string(u.Role)
 			user = u.Username
 		}
-		s.metrics.Requests.WithLabelValues(r.Method, strconv.Itoa(rec.status), role).Inc()
-		s.metrics.RequestDuration.WithLabelValues(r.Method).Observe(dur.Seconds())
+		method := metricMethod(r.Method)
+		s.metrics.Requests.WithLabelValues(method, strconv.Itoa(rec.status), role).Inc()
+		s.metrics.RequestDuration.WithLabelValues(method).Observe(dur.Seconds())
 
 		s.log.Info("request",
 			"method", r.Method,
@@ -94,6 +97,16 @@ func (s *Server) observe(next http.Handler) http.Handler {
 	})
 }
 
+// metricMethod keeps the method label to the routed methods so arbitrary
+// client input cannot create series.
+func metricMethod(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPut:
+		return m
+	}
+	return "other"
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, "OK")
@@ -102,13 +115,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // serveGet answers a GET from acc; key is only used for logging.
 func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, acc *cache.Access, key string) {
 	user, _ := auth.UserFromContext(r.Context())
-	res, o, err := acc.Get(user.Role, key)
+	res, o, err := acc.Get(r.Context(), user.Role, key)
 	switch o {
 	case cache.Miss:
 		http.Error(w, "not found", http.StatusNotFound)
 		return
+	case cache.Busy:
+		s.logFailure("cache get unavailable", key, user, err)
+		http.Error(w, "backend busy, retry later", http.StatusServiceUnavailable)
+		return
 	case cache.Failed:
-		s.log.Error("cache get failed", "key", key, "user", user.Username, "err", err)
+		s.logFailure("cache get failed", key, user, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -118,22 +135,64 @@ func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, acc *cache.Acc
 		w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
 	}
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, res.Body); err != nil {
+	if err := copyWithIdleDeadline(w, res.Body, s.limits.Upload.IdleTimeout); err != nil {
 		s.log.Warn("write response failed", "key", key, "err", err)
+	}
+}
+
+// copyWithIdleDeadline cuts a client that accepts no data for idle, while a
+// slow but progressing download continues. The write deadline only runs while
+// writing or flushing to the client, never while waiting on src: an expired
+// deadline cannot be extended on HTTP/2, and would cut a slow source.
+func copyWithIdleDeadline(w http.ResponseWriter, src io.Reader, idle time.Duration) error {
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(time.Now().Add(idle)); err != nil {
+		_, err := io.Copy(w, src)
+		return err
+	}
+	buf := make([]byte, 32<<10)
+	for {
+		_ = rc.SetWriteDeadline(time.Time{})
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			_ = rc.SetWriteDeadline(time.Now().Add(idle))
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if rerr == io.EOF {
+			_ = rc.SetWriteDeadline(time.Now().Add(idle))
+			return rc.Flush()
+		}
+		if rerr != nil {
+			return rerr
+		}
 	}
 }
 
 func (s *Server) serveHead(w http.ResponseWriter, r *http.Request, acc *cache.Access, key string) {
 	user, _ := auth.UserFromContext(r.Context())
-	switch o, err := acc.Has(user.Role, key); o {
+	switch o, err := acc.Has(r.Context(), user.Role, key); o {
 	case cache.Hit:
 		w.WriteHeader(http.StatusOK)
 	case cache.Miss:
 		http.Error(w, "not found", http.StatusNotFound)
+	case cache.Busy:
+		s.logFailure("cache has unavailable", key, user, err)
+		http.Error(w, "backend busy, retry later", http.StatusServiceUnavailable)
 	default:
-		s.log.Error("cache has failed", "key", key, "user", user.Username, "err", err)
+		s.logFailure("cache has failed", key, user, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}
+}
+
+// logFailure logs a store error; a client that went away is not a server error.
+func (s *Server) logFailure(msg, key string, user *auth.User, err error) {
+	lvl := slog.LevelError
+	if errors.Is(err, context.Canceled) {
+		lvl = slog.LevelDebug
+	}
+	s.log.Log(context.Background(), lvl, msg, "key", key, "user", user.Username, "err", err)
 }
 
 // fullStatus answers a write that does not fit under the size cap. sbt treats
@@ -145,7 +204,7 @@ const fullStatus = http.StatusForbidden
 // to an entry that is already there.
 func (s *Server) respondWrite(w http.ResponseWriter, user *auth.User, key string, o cache.Outcome, err error, existsStatus int) {
 	if err != nil {
-		s.log.Error("cache write failed", "key", key, "user", user.Username, "err", err)
+		s.logFailure("cache write failed", key, user, err)
 	}
 	switch o {
 	case cache.Stored:
@@ -198,6 +257,17 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := auth.UserFromContext(r.Context())
-	o, err := s.nx.Put(user.Role, key, r.Body, r.ContentLength)
+	if !user.Role.CanWrite() {
+		s.stager.Drain(w, r, s.limits.MaxNxBytes)
+		s.nx.Refuse(user.Role, cache.Forbidden)
+		http.Error(w, "role is read-only", http.StatusForbidden)
+		return
+	}
+	staged, ok := s.stage(w, r, s.nx, user, key, s.limits.MaxNxBytes)
+	if !ok {
+		return
+	}
+	defer staged.Close()
+	o, err := s.nx.Put(r.Context(), user.Role, key, staged.File, staged.Size)
 	s.respondWrite(w, user, key, o, err, http.StatusConflict)
 }

@@ -3,6 +3,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -36,9 +37,9 @@ type GetResult struct {
 
 // Get walks the role's read levels in fallback order. Returns store.ErrNotFound
 // when no level has the entry.
-func (c *Cache) Get(role auth.Role, hash string) (*GetResult, error) {
+func (c *Cache) Get(ctx context.Context, role auth.Role, hash string) (*GetResult, error) {
 	for _, lvl := range role.ReadLevels() {
-		rc, size, err := c.stores[lvl].Get(hash)
+		rc, size, err := c.stores[lvl].Get(ctx, hash)
 		if err == nil {
 			return &GetResult{Body: rc, Size: size, Level: lvl}, nil
 		}
@@ -55,9 +56,9 @@ type HasResult struct {
 	Level auth.Level
 }
 
-func (c *Cache) Has(role auth.Role, hash string) (HasResult, error) {
+func (c *Cache) Has(ctx context.Context, role auth.Role, hash string) (HasResult, error) {
 	for _, lvl := range role.ReadLevels() {
-		ok, err := c.stores[lvl].Has(hash)
+		ok, err := c.stores[lvl].Has(ctx, hash)
 		if err != nil {
 			return HasResult{}, fmt.Errorf("has on %s: %w", lvl, err)
 		}
@@ -70,12 +71,12 @@ func (c *Cache) Has(role auth.Role, hash string) (HasResult, error) {
 
 // Put writes to the level the role owns. Returns ErrForbidden if the role
 // cannot write, store.ErrAlreadyExists on duplicate hash.
-func (c *Cache) Put(role auth.Role, hash string, r io.Reader, size int64) (auth.Level, error) {
+func (c *Cache) Put(ctx context.Context, role auth.Role, hash string, r io.Reader, size int64) (auth.Level, error) {
 	if !role.CanWrite() {
 		return "", ErrForbidden
 	}
 	lvl := role.WriteLevel()
-	if err := c.stores[lvl].Put(hash, r, size); err != nil {
+	if err := c.stores[lvl].Put(ctx, hash, r, size); err != nil {
 		return lvl, err
 	}
 	return lvl, nil
@@ -84,10 +85,10 @@ func (c *Cache) Put(role auth.Role, hash string, r io.Reader, size int64) (auth.
 // Replace overwrites the entry in the level the role owns, atomically. It is
 // for entries whose key does not identify their content (Bazel action
 // results); a role can only replace within its own write level.
-func (c *Cache) Replace(role auth.Role, hash string, r io.Reader, size int64) (auth.Level, error) {
+func (c *Cache) Replace(ctx context.Context, role auth.Role, hash string, r io.Reader, size int64) (auth.Level, error) {
 	if !role.CanWrite() {
 		return "", ErrForbidden
 	}
 	lvl := role.WriteLevel()
-	return lvl, c.stores[lvl].Replace(hash, r, size)
+	return lvl, c.stores[lvl].Replace(ctx, hash, r, size)
 }

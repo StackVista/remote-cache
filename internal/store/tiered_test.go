@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -22,22 +23,22 @@ type countingStore struct {
 	putErr          error
 }
 
-func (c *countingStore) Get(k string) (io.ReadCloser, int64, error) {
+func (c *countingStore) Get(ctx context.Context, k string) (io.ReadCloser, int64, error) {
 	c.gets.Add(1)
-	return c.Store.Get(k)
+	return c.Store.Get(ctx, k)
 }
 
-func (c *countingStore) Has(k string) (bool, error) {
+func (c *countingStore) Has(ctx context.Context, k string) (bool, error) {
 	c.has.Add(1)
-	return c.Store.Has(k)
+	return c.Store.Has(ctx, k)
 }
 
-func (c *countingStore) Put(k string, r io.Reader, n int64) error {
+func (c *countingStore) Put(ctx context.Context, k string, r io.Reader, n int64) error {
 	c.puts.Add(1)
 	if c.putErr != nil {
 		return c.putErr
 	}
-	return c.Store.Put(k, r, n)
+	return c.Store.Put(ctx, k, r, n)
 }
 
 type tierEnv struct {
@@ -63,7 +64,7 @@ func newTier(t *testing.T, opts ...store.TieredOption) *tierEnv {
 
 func readAll(t *testing.T, s store.Store, key string) []byte {
 	t.Helper()
-	rc, _, err := s.Get(key)
+	rc, _, err := s.Get(context.Background(), key)
 	if err != nil {
 		t.Fatalf("get %s: %v", key, err)
 	}
@@ -78,7 +79,7 @@ func readAll(t *testing.T, s store.Store, key string) []byte {
 func TestTieredGetFillsFastTier(t *testing.T) {
 	e := newTier(t)
 	want := []byte(strings.Repeat("payload ", 5000))
-	if err := e.backing.Put("cas/k1", bytes.NewReader(want), int64(len(want))); err != nil {
+	if err := e.backing.Put(context.Background(), "cas/k1", bytes.NewReader(want), int64(len(want))); err != nil {
 		t.Fatal(err)
 	}
 	e.backing.puts.Store(0)
@@ -86,7 +87,7 @@ func TestTieredGetFillsFastTier(t *testing.T) {
 	if got := readAll(t, e.tier, "cas/k1"); !bytes.Equal(got, want) {
 		t.Fatal("first read differs")
 	}
-	if ok, _ := e.fast.Has("cas/k1"); !ok {
+	if ok, _ := e.fast.Has(context.Background(), "cas/k1"); !ok {
 		t.Fatal("fast tier not filled after a complete read")
 	}
 	if got := readAll(t, e.tier, "cas/k1"); !bytes.Equal(got, want) {
@@ -103,11 +104,11 @@ func TestTieredAbortedReadLeavesNoPartialFile(t *testing.T) {
 	bd, _ := store.NewDiskStore(t.TempDir())
 	tier := store.NewTieredStore(fd, bd)
 	data := bytes.Repeat([]byte("z"), 1<<20)
-	if err := bd.Put("k", bytes.NewReader(data), int64(len(data))); err != nil {
+	if err := bd.Put(context.Background(), "k", bytes.NewReader(data), int64(len(data))); err != nil {
 		t.Fatal(err)
 	}
 
-	rc, _, err := tier.Get("k")
+	rc, _, err := tier.Get(context.Background(), "k")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestTieredAbortedReadLeavesNoPartialFile(t *testing.T) {
 	}
 	rc.Close()
 
-	if ok, _ := fd.Has("k"); ok {
+	if ok, _ := fd.Has(context.Background(), "k"); ok {
 		t.Fatal("partial read published a fast-tier entry")
 	}
 	var leftovers []string
@@ -135,8 +136,8 @@ func TestTieredAbortedReadLeavesNoPartialFile(t *testing.T) {
 func TestTieredReadExactSizeThenCloseCommits(t *testing.T) {
 	e := newTier(t)
 	data := []byte("exactly this")
-	_ = e.backing.Put("k", bytes.NewReader(data), int64(len(data)))
-	rc, size, err := e.tier.Get("k")
+	_ = e.backing.Put(context.Background(), "k", bytes.NewReader(data), int64(len(data)))
+	rc, size, err := e.tier.Get(context.Background(), "k")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,30 +146,30 @@ func TestTieredReadExactSizeThenCloseCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	rc.Close()
-	if ok, _ := e.fast.Has("k"); !ok {
+	if ok, _ := e.fast.Has(context.Background(), "k"); !ok {
 		t.Fatal("fully read object not committed on Close")
 	}
 }
 
 func TestTieredGetMissing(t *testing.T) {
 	e := newTier(t)
-	if _, _, err := e.tier.Get("nope"); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := e.tier.Get(context.Background(), "nope"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
 	}
-	if ok, err := e.tier.Has("nope"); ok || err != nil {
+	if ok, err := e.tier.Has(context.Background(), "nope"); ok || err != nil {
 		t.Fatalf("has: %v %v", ok, err)
 	}
 }
 
 func TestTieredHasAsksBackingOnly(t *testing.T) {
 	e := newTier(t)
-	_ = e.fast.Put("a", strings.NewReader("x"), 1)
-	_ = e.backing.Put("b", strings.NewReader("x"), 1)
+	_ = e.fast.Put(context.Background(), "a", strings.NewReader("x"), 1)
+	_ = e.backing.Put(context.Background(), "b", strings.NewReader("x"), 1)
 
-	if ok, _ := e.tier.Has("a"); ok {
+	if ok, _ := e.tier.Has(context.Background(), "a"); ok {
 		t.Fatal("a fast-only copy must not vouch for the object")
 	}
-	if ok, _ := e.tier.Has("b"); !ok {
+	if ok, _ := e.tier.Has(context.Background(), "b"); !ok {
 		t.Fatal("backing entry not found")
 	}
 }
@@ -176,10 +177,10 @@ func TestTieredHasAsksBackingOnly(t *testing.T) {
 func TestTieredPutBackingFirstAndFailureLeavesFastClean(t *testing.T) {
 	e := newTier(t)
 	e.backing.putErr = errors.New("s3 down")
-	if err := e.tier.Put("k", strings.NewReader("data"), 4); err == nil {
+	if err := e.tier.Put(context.Background(), "k", strings.NewReader("data"), 4); err == nil {
 		t.Fatal("put must fail when the backing store fails")
 	}
-	if ok, _ := e.fast.Has("k"); ok {
+	if ok, _ := e.fast.Has(context.Background(), "k"); ok {
 		t.Fatal("fast tier holds an entry the backing store rejected")
 	}
 	if e.fast.puts.Load() != 0 {
@@ -189,8 +190,8 @@ func TestTieredPutBackingFirstAndFailureLeavesFastClean(t *testing.T) {
 
 func TestTieredPutAlreadyExistsPropagates(t *testing.T) {
 	e := newTier(t)
-	_ = e.tier.Put("k", strings.NewReader("data"), 4)
-	if err := e.tier.Put("k", strings.NewReader("data"), 4); !errors.Is(err, store.ErrAlreadyExists) {
+	_ = e.tier.Put(context.Background(), "k", strings.NewReader("data"), 4)
+	if err := e.tier.Put(context.Background(), "k", strings.NewReader("data"), 4); !errors.Is(err, store.ErrAlreadyExists) {
 		t.Fatalf("got %v, want ErrAlreadyExists", err)
 	}
 }
@@ -203,7 +204,7 @@ func TestTieredPutSeekableFillsFast(t *testing.T) {
 	}
 	f.WriteString("seekable body")
 	f.Seek(0, io.SeekStart)
-	if err := e.tier.Put("k", f, 13); err != nil {
+	if err := e.tier.Put(context.Background(), "k", f, 13); err != nil {
 		t.Fatal(err)
 	}
 	if string(readAll(t, e.fast, "k")) != "seekable body" {
@@ -217,16 +218,16 @@ func TestTieredPutSeekableFillsFast(t *testing.T) {
 func TestTieredPutStreamFillsOnFirstRead(t *testing.T) {
 	e := newTier(t)
 	r := io.MultiReader(strings.NewReader("stream body"))
-	if err := e.tier.Put("k", r, 11); err != nil {
+	if err := e.tier.Put(context.Background(), "k", r, 11); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := e.fast.Has("k"); ok {
+	if ok, _ := e.fast.Has(context.Background(), "k"); ok {
 		t.Fatal("non-seekable put must not fill the fast tier")
 	}
 	if string(readAll(t, e.tier, "k")) != "stream body" {
 		t.Fatal("read-through failed")
 	}
-	if ok, _ := e.fast.Has("k"); !ok {
+	if ok, _ := e.fast.Has(context.Background(), "k"); !ok {
 		t.Fatal("first read did not fill")
 	}
 }
@@ -234,16 +235,16 @@ func TestTieredPutStreamFillsOnFirstRead(t *testing.T) {
 func TestTieredMaxObjectBytes(t *testing.T) {
 	e := newTier(t, store.WithMaxObjectBytes(10))
 	big := bytes.Repeat([]byte("b"), 11)
-	_ = e.backing.Put("big", bytes.NewReader(big), 11)
+	_ = e.backing.Put(context.Background(), "big", bytes.NewReader(big), 11)
 	small := []byte("small")
-	_ = e.backing.Put("small", bytes.NewReader(small), 5)
+	_ = e.backing.Put(context.Background(), "small", bytes.NewReader(small), 5)
 
 	readAll(t, e.tier, "big")
 	readAll(t, e.tier, "small")
-	if ok, _ := e.fast.Has("big"); ok {
+	if ok, _ := e.fast.Has(context.Background(), "big"); ok {
 		t.Error("object above the limit was admitted")
 	}
-	if ok, _ := e.fast.Has("small"); !ok {
+	if ok, _ := e.fast.Has(context.Background(), "small"); !ok {
 		t.Error("object under the limit was not admitted")
 	}
 }
@@ -252,7 +253,7 @@ func TestTieredFastFailureDoesNotBreakReads(t *testing.T) {
 	e := newTier(t)
 	e.fast.putErr = errors.New("disk full")
 	data := bytes.Repeat([]byte("d"), 300000)
-	_ = e.backing.Put("k", bytes.NewReader(data), int64(len(data)))
+	_ = e.backing.Put(context.Background(), "k", bytes.NewReader(data), int64(len(data)))
 	if got := readAll(t, e.tier, "k"); !bytes.Equal(got, data) {
 		t.Fatal("read corrupted when the fast tier rejects the fill")
 	}
@@ -264,7 +265,7 @@ func TestTieredConcurrentReadsAndWrites(t *testing.T) {
 	datas := make([][]byte, n)
 	for i := range datas {
 		datas[i] = bytes.Repeat([]byte{byte('a' + i)}, 50000+i)
-		if err := e.tier.Put(fmt.Sprintf("k%d", i), io.MultiReader(bytes.NewReader(datas[i])), int64(len(datas[i]))); err != nil {
+		if err := e.tier.Put(context.Background(), fmt.Sprintf("k%d", i), io.MultiReader(bytes.NewReader(datas[i])), int64(len(datas[i]))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -287,12 +288,12 @@ func TestTieredConcurrentReadsAndWrites(t *testing.T) {
 func TestDiskStoreAccessTrackingBumpsMtime(t *testing.T) {
 	root := t.TempDir()
 	s, _ := store.NewDiskStore(root, store.WithAccessTracking())
-	_ = s.Put("abcd", strings.NewReader("x"), 1)
+	_ = s.Put(context.Background(), "abcd", strings.NewReader("x"), 1)
 	p := filepath.Join(root, "ab", "abcd")
 	old := time.Now().Add(-time.Hour)
 	_ = os.Chtimes(p, old, old)
 
-	rc, _, _ := s.Get("abcd")
+	rc, _, _ := s.Get(context.Background(), "abcd")
 	rc.Close()
 	st, _ := os.Stat(p)
 	if time.Since(st.ModTime()) > time.Minute {
@@ -300,7 +301,7 @@ func TestDiskStoreAccessTrackingBumpsMtime(t *testing.T) {
 	}
 
 	_ = os.Chtimes(p, old, old)
-	_, _ = s.Has("abcd")
+	_, _ = s.Has(context.Background(), "abcd")
 	st, _ = os.Stat(p)
 	if time.Since(st.ModTime()) > time.Minute {
 		t.Fatalf("Has did not bump mtime: %v", st.ModTime())
@@ -308,10 +309,35 @@ func TestDiskStoreAccessTrackingBumpsMtime(t *testing.T) {
 
 	plain, _ := store.NewDiskStore(root)
 	_ = os.Chtimes(p, old, old)
-	rc, _, _ = plain.Get("abcd")
+	rc, _, _ = plain.Get(context.Background(), "abcd")
 	rc.Close()
 	st, _ = os.Stat(p)
 	if time.Since(st.ModTime()) < time.Minute {
 		t.Fatal("untracked store must not touch files")
+	}
+}
+
+type commitThenFailStore struct{ store.Store }
+
+func (c commitThenFailStore) Put(ctx context.Context, k string, r io.Reader, n int64) error {
+	if err := c.Store.Put(ctx, k, r, n); err != nil {
+		return err
+	}
+	return errors.New("client went away after commit")
+}
+
+func TestTieredFailedBackingPutDropsStaleFastCopy(t *testing.T) {
+	ctx := context.Background()
+	fd, _ := store.NewDiskStore(t.TempDir())
+	bd, _ := store.NewDiskStore(t.TempDir())
+	if err := fd.Put(ctx, "k", strings.NewReader("old"), 3); err != nil {
+		t.Fatal(err)
+	}
+	tier := store.NewTieredStore(fd, commitThenFailStore{bd})
+	if err := tier.Put(ctx, "k", strings.NewReader("new"), 3); err == nil {
+		t.Fatal("expected backing error")
+	}
+	if ok, _ := fd.Has(ctx, "k"); ok {
+		t.Fatal("stale fast copy kept after failed backing put")
 	}
 }

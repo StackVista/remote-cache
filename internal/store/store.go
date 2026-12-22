@@ -4,6 +4,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"io"
 )
@@ -23,10 +24,10 @@ var (
 // content, never a mix). Replace is part of the interface so that an
 // implementation without it fails to build instead of failing requests.
 type Store interface {
-	Get(hash string) (io.ReadCloser, int64, error)
-	Put(hash string, r io.Reader, size int64) error
-	Replace(hash string, r io.Reader, size int64) error
-	Has(hash string) (bool, error)
+	Get(ctx context.Context, hash string) (io.ReadCloser, int64, error)
+	Put(ctx context.Context, hash string, r io.Reader, size int64) error
+	Replace(ctx context.Context, hash string, r io.Reader, size int64) error
+	Has(ctx context.Context, hash string) (bool, error)
 }
 
 var (

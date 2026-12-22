@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"hash/fnv"
 	"io"
@@ -114,17 +115,17 @@ func (t *TieredStore) admit(key string, size int64, gen uint64) (release func(),
 // Get serves from the fast tier. On a miss it streams from the backing store
 // and, when admitted, fills the fast tier as the caller reads; the fast entry
 // appears only once the whole object was read.
-func (t *TieredStore) Get(key string) (io.ReadCloser, int64, error) {
+func (t *TieredStore) Get(ctx context.Context, key string) (io.ReadCloser, int64, error) {
 	if t.cacheable != nil && !t.cacheable(key) {
-		return t.backing.Get(key)
+		return t.backing.Get(ctx, key)
 	}
-	if rc, size, err := t.fast.Get(key); err == nil {
+	if rc, size, err := t.fast.Get(ctx, key); err == nil {
 		return rc, size, nil
 	} else if !errors.Is(err, ErrNotFound) {
 		t.warn("fast tier get failed", key, err)
 	}
 	gen := t.gen(key).Load()
-	rc, size, err := t.backing.Get(key)
+	rc, size, err := t.backing.Get(ctx, key)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -135,25 +136,30 @@ func (t *TieredStore) Get(key string) (io.ReadCloser, int64, error) {
 	if !ok {
 		return rc, size, nil
 	}
-	return t.fill(key, rc, size, release, gen), size, nil
+	return t.fill(ctx, key, rc, size, release, gen), size, nil
 }
 
 // Has asks the backing store: a fast-tier copy must not vouch for an object the
 // backing store lacks, because callers skip uploads when it exists.
-func (t *TieredStore) Has(key string) (bool, error) {
-	return t.backing.Has(key)
+func (t *TieredStore) Has(ctx context.Context, key string) (bool, error) {
+	return t.backing.Has(ctx, key)
 }
 
 // Put writes the backing store first. The fast tier is then refreshed when r
 // can be rewound; otherwise any stale fast copy is dropped and the entry fills
 // on first read. Fills of the previous content are cancelled first, so none of
-// them can publish after the new content was acknowledged.
-func (t *TieredStore) Put(key string, r io.Reader, size int64) error {
-	if err := t.backing.Put(key, r, size); err != nil {
+// them can publish after the new content was acknowledged. A failed backing
+// write also drops the fast copy, as it may have committed before failing.
+func (t *TieredStore) Put(ctx context.Context, key string, r io.Reader, size int64) error {
+	err := t.backing.Put(ctx, key, r, size)
+	if t.cacheable != nil && !t.cacheable(key) {
 		return err
 	}
-	if t.cacheable != nil && !t.cacheable(key) {
-		return nil
+	if err != nil {
+		if !errors.Is(err, ErrAlreadyExists) {
+			t.invalidate(key)
+		}
+		return err
 	}
 	t.invalidate(key)
 	rs, ok := r.(io.ReadSeeker)
@@ -169,19 +175,18 @@ func (t *TieredStore) Put(key string, r io.Reader, size int64) error {
 	if _, err := rs.Seek(0, io.SeekStart); err != nil {
 		return nil
 	}
-	if err := t.fast.Replace(key, rs, size); err != nil {
+	if err := t.fast.Replace(ctx, key, rs, size); err != nil {
 		t.warn("fast tier put failed", key, err)
 	}
 	return nil
 }
 
-// Replace overwrites in the backing store and drops the fast copy.
-func (t *TieredStore) Replace(key string, r io.Reader, size int64) error {
-	if err := t.backing.Replace(key, r, size); err != nil {
-		return err
-	}
+// Replace overwrites in the backing store and drops the fast copy, also on
+// failure as the write may have committed.
+func (t *TieredStore) Replace(ctx context.Context, key string, r io.Reader, size int64) error {
+	err := t.backing.Replace(ctx, key, r, size)
 	t.invalidate(key)
-	return nil
+	return err
 }
 
 // invalidate drops the fast copy of key. Fills of older content are cancelled
@@ -202,14 +207,16 @@ func (t *TieredStore) invalidate(key string) {
 	}
 }
 
-func (t *TieredStore) fill(key string, src io.ReadCloser, size int64, release func(), gen uint64) io.ReadCloser {
+func (t *TieredStore) fill(ctx context.Context, key string, src io.ReadCloser, size int64, release func(), gen uint64) io.ReadCloser {
 	pr, pw := io.Pipe()
 	f := &fillReader{src: src, pw: pw, size: size, done: make(chan struct{})}
 	t.mu.Lock()
 	t.inflight[key] = f
 	t.mu.Unlock()
+	// The fill ends when its pipe closes, not when the request context does.
+	ctx = context.WithoutCancel(ctx)
 	go func() {
-		err := t.fast.Put(key, pr, size)
+		err := t.fast.Put(ctx, key, pr, size)
 		if err != nil && !errors.Is(err, ErrAlreadyExists) {
 			t.warn("fast tier fill failed", key, err)
 		}
