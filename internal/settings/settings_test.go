@@ -51,6 +51,7 @@ func TestZeroMeansDefaultAndPerUserFollowsTotal(t *testing.T) {
 func TestSpoolInvariant(t *testing.T) {
 	for name, kv := range map[string]map[string]string{
 		"per user below the largest body": {"BAZEL_MAX_SPOOL_BYTES_PER_USER": "1000", "BAZEL_MAX_BLOB_BYTES": "1001"},
+		"per user below the nx limit":     {"BAZEL_MAX_SPOOL_BYTES_PER_USER": "1000", "BAZEL_MAX_BLOB_BYTES": "10", "BAZEL_MAX_ACTION_RESULT_BYTES": "10", "NX_MAX_ARTIFACT_BYTES": "1001"},
 		"per user below the action limit": {"BAZEL_MAX_SPOOL_BYTES_PER_USER": "1000", "BAZEL_MAX_BLOB_BYTES": "10", "BAZEL_MAX_ACTION_RESULT_BYTES": "1001"},
 		"per user above the total":        {"BAZEL_MAX_SPOOL_BYTES_PER_USER": "2000", "BAZEL_MAX_SPOOL_BYTES": "1500", "BAZEL_MAX_BLOB_BYTES": "10", "BAZEL_MAX_ACTION_RESULT_BYTES": "10"},
 		"default share below the blob":    {"BAZEL_MAX_SPOOL_BYTES": "1000", "BAZEL_MAX_BLOB_BYTES": "600"},
@@ -60,7 +61,7 @@ func TestSpoolInvariant(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	ok := map[string]string{"USERS_CONFIG_FILE": "/u.yaml", "BAZEL_MAX_SPOOL_BYTES": "1000", "BAZEL_MAX_BLOB_BYTES": "500", "BAZEL_MAX_ACTION_RESULT_BYTES": "500"}
+	ok := map[string]string{"USERS_CONFIG_FILE": "/u.yaml", "BAZEL_MAX_SPOOL_BYTES": "1000", "BAZEL_MAX_BLOB_BYTES": "500", "BAZEL_MAX_ACTION_RESULT_BYTES": "500", "NX_MAX_ARTIFACT_BYTES": "500"}
 	if _, err := settings.FromEnv(env(ok)); err != nil {
 		t.Errorf("limits at the bounds: %v", err)
 	}

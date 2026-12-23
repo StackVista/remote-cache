@@ -2,6 +2,7 @@ package cache_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"path/filepath"
@@ -28,14 +29,14 @@ func newTestCache(t *testing.T) *cache.Cache {
 
 func TestCachePutLevelsByRole(t *testing.T) {
 	c := newTestCache(t)
-	if _, err := c.Put(auth.RoleCIMain, "m", bytes.NewReader([]byte("m")), 1); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIMain, "m", bytes.NewReader([]byte("m")), 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Put(auth.RoleCIPR, "p", bytes.NewReader([]byte("p")), 1); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIPR, "p", bytes.NewReader([]byte("p")), 1); err != nil {
 		t.Fatal(err)
 	}
 	for _, role := range []auth.Role{auth.RoleDeveloper, auth.RoleDeveloperPR} {
-		if _, err := c.Put(role, "x", bytes.NewReader([]byte("x")), 1); !errors.Is(err, cache.ErrForbidden) {
+		if _, err := c.Put(context.Background(), role, "x", bytes.NewReader([]byte("x")), 1); !errors.Is(err, cache.ErrForbidden) {
 			t.Fatalf("%s write: got %v, want ErrForbidden", role, err)
 		}
 	}
@@ -43,11 +44,11 @@ func TestCachePutLevelsByRole(t *testing.T) {
 
 func TestCacheGetFallbackForNonCIMain(t *testing.T) {
 	c := newTestCache(t)
-	if _, err := c.Put(auth.RoleCIPR, "only-in-pr", bytes.NewReader([]byte("v")), 1); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIPR, "only-in-pr", bytes.NewReader([]byte("v")), 1); err != nil {
 		t.Fatal(err)
 	}
 
-	res, err := c.Get(auth.RoleCIPR, "only-in-pr")
+	res, err := c.Get(context.Background(), auth.RoleCIPR, "only-in-pr")
 	if err != nil {
 		t.Fatalf("ci-pr get: %v", err)
 	}
@@ -60,7 +61,7 @@ func TestCacheGetFallbackForNonCIMain(t *testing.T) {
 		t.Errorf("ci-pr body: %q", body)
 	}
 	for _, role := range []auth.Role{auth.RoleDeveloper, auth.RoleCIMain, auth.RoleCIMainRead} {
-		if _, err := c.Get(role, "only-in-pr"); !errors.Is(err, store.ErrNotFound) {
+		if _, err := c.Get(context.Background(), role, "only-in-pr"); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("%s must not read the pr level: %v", role, err)
 		}
 	}
@@ -68,13 +69,13 @@ func TestCacheGetFallbackForNonCIMain(t *testing.T) {
 
 func TestCacheGetPrefersMain(t *testing.T) {
 	c := newTestCache(t)
-	if _, err := c.Put(auth.RoleCIMain, "h", bytes.NewReader([]byte("main")), 4); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIMain, "h", bytes.NewReader([]byte("main")), 4); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Put(auth.RoleCIPR, "h", bytes.NewReader([]byte("prpr")), 4); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIPR, "h", bytes.NewReader([]byte("prpr")), 4); err != nil {
 		t.Fatal(err)
 	}
-	res, err := c.Get(auth.RoleDeveloper, "h")
+	res, err := c.Get(context.Background(), auth.RoleDeveloper, "h")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,20 +87,20 @@ func TestCacheGetPrefersMain(t *testing.T) {
 
 func TestCacheHasFallback(t *testing.T) {
 	c := newTestCache(t)
-	if _, err := c.Put(auth.RoleCIPR, "p", bytes.NewReader([]byte("v")), 1); err != nil {
+	if _, err := c.Put(context.Background(), auth.RoleCIPR, "p", bytes.NewReader([]byte("v")), 1); err != nil {
 		t.Fatal(err)
 	}
-	res, err := c.Has(auth.RoleCIPR, "p")
+	res, err := c.Has(context.Background(), auth.RoleCIPR, "p")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.Found || res.Level != auth.LevelPR {
 		t.Errorf("ci-pr HAS: %+v", res)
 	}
-	if res, err = c.Has(auth.RoleDeveloper, "p"); err != nil || res.Found {
+	if res, err = c.Has(context.Background(), auth.RoleDeveloper, "p"); err != nil || res.Found {
 		t.Errorf("dev HAS must miss: %+v, %v", res, err)
 	}
-	res, err = c.Has(auth.RoleCIMain, "p")
+	res, err = c.Has(context.Background(), auth.RoleCIMain, "p")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,13 +113,13 @@ func TestCacheReplaceStaysInWriteLevel(t *testing.T) {
 	c := newTestCache(t)
 	put := func(role auth.Role, body string) {
 		t.Helper()
-		if _, err := c.Replace(role, "k", bytes.NewReader([]byte(body)), int64(len(body))); err != nil {
+		if _, err := c.Replace(context.Background(), role, "k", bytes.NewReader([]byte(body)), int64(len(body))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	read := func(role auth.Role) string {
 		t.Helper()
-		res, err := c.Get(role, "k")
+		res, err := c.Get(context.Background(), role, "k")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +138,7 @@ func TestCacheReplaceStaysInWriteLevel(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	for _, role := range []auth.Role{auth.RoleDeveloper, auth.RoleDeveloperPR} {
-		if _, err := c.Replace(role, "k", bytes.NewReader([]byte("x")), 1); !errors.Is(err, cache.ErrForbidden) {
+		if _, err := c.Replace(context.Background(), role, "k", bytes.NewReader([]byte("x")), 1); !errors.Is(err, cache.ErrForbidden) {
 			t.Fatalf("%s replace: %v", role, err)
 		}
 	}

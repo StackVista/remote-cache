@@ -72,12 +72,20 @@ type Staged struct {
 	File   *os.File
 	Size   int64
 	SHA256 string
+
+	release func()
+	once    sync.Once
 }
 
 func (s *Staged) Close() {
-	name := s.File.Name()
-	s.File.Close()
-	_ = os.Remove(name)
+	s.once.Do(func() {
+		name := s.File.Name()
+		s.File.Close()
+		_ = os.Remove(name)
+		if s.release != nil {
+			s.release()
+		}
+	})
 }
 
 // Rejection is a body that could not be staged.
@@ -118,12 +126,13 @@ func (s *Stager) Stage(w http.ResponseWriter, r *http.Request, user string, limi
 	if !ok {
 		return nil, &Rejection{Status: http.StatusServiceUnavailable, Message: "too many uploads in flight", Outcome: Overloaded, Close: true}
 	}
-	defer release()
 
 	staged, err := s.spool(w, r, limit)
 	if err == nil {
+		staged.release = release
 		return staged, nil
 	}
+	release()
 	var big *http.MaxBytesError
 	var bad *bodyError
 	switch {

@@ -84,6 +84,7 @@ func FromEnv(getenv func(string) string) (Settings, error) {
 
 	def := server.DefaultLimits()
 	l := server.Limits{
+		MaxNxBytes:           p.bytes("NX_MAX_ARTIFACT_BYTES", def.MaxNxBytes),
 		MaxBlobBytes:         p.bytes("BAZEL_MAX_BLOB_BYTES", def.MaxBlobBytes),
 		MaxActionResultBytes: p.bytes("BAZEL_MAX_ACTION_RESULT_BYTES", def.MaxActionResultBytes),
 	}
@@ -92,8 +93,8 @@ func FromEnv(getenv func(string) string) (Settings, error) {
 	l.Upload.IdleTimeout = p.duration("BAZEL_UPLOAD_IDLE_TIMEOUT", def.Upload.IdleTimeout)
 	l.Upload.MaxDuration = p.duration("BAZEL_UPLOAD_MAX_DURATION", def.Upload.MaxDuration)
 	if l.Validate() != nil {
-		largest, u := max(l.MaxBlobBytes, l.MaxActionResultBytes), l.Upload
-		p.fail(fmt.Sprintf("spool limits must satisfy max(BAZEL_MAX_BLOB_BYTES, BAZEL_MAX_ACTION_RESULT_BYTES) <= BAZEL_MAX_SPOOL_BYTES_PER_USER (default half of the total) <= BAZEL_MAX_SPOOL_BYTES, got %d <= %d <= %d",
+		largest, u := max(l.MaxNxBytes, l.MaxBlobBytes, l.MaxActionResultBytes), l.Upload
+		p.fail(fmt.Sprintf("spool limits must satisfy max(NX_MAX_ARTIFACT_BYTES, BAZEL_MAX_BLOB_BYTES, BAZEL_MAX_ACTION_RESULT_BYTES) <= BAZEL_MAX_SPOOL_BYTES_PER_USER (default half of the total) <= BAZEL_MAX_SPOOL_BYTES, got %d <= %d <= %d",
 			largest, u.MaxSpoolBytesPerUser, u.MaxSpoolBytes))
 	}
 	s.Limits = l

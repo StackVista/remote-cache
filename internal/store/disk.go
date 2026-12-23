@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -74,7 +75,7 @@ func validSegment(seg string) bool {
 	return seg != "" && seg != "." && seg != ".." && !strings.ContainsAny(seg, "\\\x00")
 }
 
-func (s *DiskStore) Get(hash string) (io.ReadCloser, int64, error) {
+func (s *DiskStore) Get(_ context.Context, hash string) (io.ReadCloser, int64, error) {
 	_, p, err := s.path(hash)
 	if err != nil {
 		return nil, 0, ErrNotFound
@@ -95,7 +96,7 @@ func (s *DiskStore) Get(hash string) (io.ReadCloser, int64, error) {
 	return f, st.Size(), nil
 }
 
-func (s *DiskStore) Has(hash string) (bool, error) {
+func (s *DiskStore) Has(_ context.Context, hash string) (bool, error) {
 	_, p, err := s.path(hash)
 	if err != nil {
 		return false, nil
@@ -122,12 +123,12 @@ func (s *DiskStore) touch(p string, mtime time.Time) {
 
 // Put stores the entry only if absent. Publishing is link(2), which fails with
 // EEXIST instead of replacing, so concurrent Puts cannot overwrite each other.
-func (s *DiskStore) Put(hash string, r io.Reader, size int64) error {
+func (s *DiskStore) Put(_ context.Context, hash string, r io.Reader, size int64) error {
 	return s.write(hash, r, size, false)
 }
 
 // Replace atomically overwrites the entry (rename over the old file).
-func (s *DiskStore) Replace(hash string, r io.Reader, size int64) error {
+func (s *DiskStore) Replace(_ context.Context, hash string, r io.Reader, size int64) error {
 	return s.write(hash, r, size, true)
 }
 
@@ -182,6 +183,10 @@ func (s *DiskStore) write(hash string, r io.Reader, size int64, replace bool) er
 		tmp.Close()
 		return fmt.Errorf("short write: got %d bytes, expected %d", written, size)
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -201,10 +206,23 @@ func (s *DiskStore) write(hash string, r io.Reader, size int64, replace bool) er
 	if err != nil {
 		return err
 	}
+	// The entry is published; a failed directory sync only weakens durability.
+	_ = syncDirFn(dir)
 	if fn := s.onWrite.Load(); fn != nil {
 		(*fn)(written - replaced)
 	}
 	return nil
+}
+
+var syncDirFn = syncDir
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // CleanTemp deletes every staging file under the store. Call it at startup,

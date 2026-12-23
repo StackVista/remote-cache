@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"io"
 
@@ -41,8 +42,8 @@ type Access struct {
 func (c *Cache) For(rec Recorder) *Access { return &Access{cache: c, rec: rec} }
 
 // Get returns the entry on Hit; the caller closes its Body.
-func (a *Access) Get(role auth.Role, key string) (*GetResult, Outcome, error) {
-	res, err := a.cache.Get(role, key)
+func (a *Access) Get(ctx context.Context, role auth.Role, key string) (*GetResult, Outcome, error) {
+	res, err := a.cache.Get(ctx, role, key)
 	switch {
 	case err == nil:
 		a.rec.Hit(role, res.Level)
@@ -50,13 +51,17 @@ func (a *Access) Get(role auth.Role, key string) (*GetResult, Outcome, error) {
 	case errors.Is(err, store.ErrNotFound):
 		a.rec.Miss(role)
 		return nil, Miss, nil
+	case errors.Is(err, store.ErrUnavailable):
+		return nil, Busy, err
 	}
 	return nil, Failed, err
 }
 
-func (a *Access) Has(role auth.Role, key string) (Outcome, error) {
-	res, err := a.cache.Has(role, key)
+func (a *Access) Has(ctx context.Context, role auth.Role, key string) (Outcome, error) {
+	res, err := a.cache.Has(ctx, role, key)
 	switch {
+	case errors.Is(err, store.ErrUnavailable):
+		return Busy, err
 	case err != nil:
 		return Failed, err
 	case res.Found:
@@ -68,14 +73,14 @@ func (a *Access) Has(role auth.Role, key string) (Outcome, error) {
 }
 
 // Put creates the entry in the role's write level; an existing entry is Exists.
-func (a *Access) Put(role auth.Role, key string, r io.Reader, size int64) (Outcome, error) {
-	lvl, err := a.cache.Put(role, key, r, size)
+func (a *Access) Put(ctx context.Context, role auth.Role, key string, r io.Reader, size int64) (Outcome, error) {
+	lvl, err := a.cache.Put(ctx, role, key, r, size)
 	return a.wrote(role, lvl, err)
 }
 
 // Replace overwrites the entry in the role's write level.
-func (a *Access) Replace(role auth.Role, key string, r io.Reader, size int64) (Outcome, error) {
-	lvl, err := a.cache.Replace(role, key, r, size)
+func (a *Access) Replace(ctx context.Context, role auth.Role, key string, r io.Reader, size int64) (Outcome, error) {
+	lvl, err := a.cache.Replace(ctx, role, key, r, size)
 	return a.wrote(role, lvl, err)
 }
 
