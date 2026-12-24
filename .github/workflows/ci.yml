@@ -101,7 +101,7 @@ jobs:
           fi
       - name: Compute canonical OCI labels
         id: labels
-        uses: StackVista/image-pipeline/.github/actions/apply-oci-labels@692f34a952941ed043fb1145de4933206108c5e1 # v1.0.2
+        uses: StackVista/image-pipeline/.github/actions/apply-oci-labels@668b4e8dd1174fc25208507fcd4141f3a5c8ac26 # v1.0.3
         with:
           image-name: remote-cache
           tag: ${{ steps.meta.outputs.tag }}
@@ -121,7 +121,7 @@ jobs:
       - name: Smoke test the image as a non-root user
         run: scripts/ci/smoke-image.sh "${LOCAL_IMAGE}:amd64"
       - name: Trivy secret scan (all severities, blocking) and Trivy vulnerability scan (HIGH,CRITICAL, inform)
-        uses: StackVista/image-pipeline/.github/actions/scan-image@692f34a952941ed043fb1145de4933206108c5e1 # v1.0.2
+        uses: StackVista/image-pipeline/.github/actions/scan-image@668b4e8dd1174fc25208507fcd4141f3a5c8ac26 # v1.0.3
         with:
           image: ${{ env.LOCAL_IMAGE }}:amd64
           mode: inform
@@ -222,7 +222,7 @@ jobs:
           name: delivery
           path: delivery
       - name: Scan, push and sign the tested image
-        uses: StackVista/image-pipeline/.github/actions/scan-sign-push@692f34a952941ed043fb1145de4933206108c5e1 # v1.0.2
+        uses: StackVista/image-pipeline/.github/actions/scan-sign-push@668b4e8dd1174fc25208507fcd4141f3a5c8ac26 # v1.0.3
         with:
           image: quay.io/stackstate/remote-cache
           tags: ${{ github.ref_name }}

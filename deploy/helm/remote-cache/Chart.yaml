@@ -2,5 +2,5 @@ apiVersion: v2
 name: remote-cache
 description: Self-hosted Nx and Bazel HTTP remote cache with S3 or PVC storage and role-based auth.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.2.1
+appVersion: "0.2.1"
